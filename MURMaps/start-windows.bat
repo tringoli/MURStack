@@ -11,9 +11,10 @@ if errorlevel 1 (
   exit /b 1
 )
 
-node "%~dp0start-local.mjs" %*
+node "start-local.mjs" %*
 if errorlevel 1 (
   echo.
   echo [MURMaps] Server exited with an error.
   pause
+  exit /b 1
 )

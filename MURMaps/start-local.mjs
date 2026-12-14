@@ -72,7 +72,8 @@ function checkEsbuildScope(scopeDir, platform, arch, label) {
 /**
  * Checks whether `node_modules` is missing, incomplete, or contains native binaries
  * installed on a different operating system / CPU architecture (for example, Linux
- * `@esbuild/linux-x64` or `@rolldown/binding-linux-x64-gnu` inside an archive opened on Windows).
+ * `@esbuild/linux-x64`, `@rolldown/binding-linux-x64-gnu`, `@tailwindcss/oxide-linux-x64-gnu`,
+ * or `lightningcss-linux-x64-gnu` inside an archive opened on Windows).
  */
 export function inspectNodeModulesState(
   nodeModulesDir,
@@ -99,14 +100,13 @@ export function inspectNodeModulesState(
     }
   }
 
-  // 1. Check @esbuild native binary (root and nested inside tsx if present)
-  if (fs.existsSync(path.join(nodeModulesDir, 'esbuild', 'package.json'))) {
-    const rootMismatch = checkEsbuildScope(
-      path.join(nodeModulesDir, '@esbuild'),
-      platform,
-      arch,
-      '@esbuild'
-    );
+  // 1. Check @esbuild native binary (always check if esbuild or @esbuild exists, including nested in tsx)
+  const rootEsbuildScope = path.join(nodeModulesDir, '@esbuild');
+  if (
+    fs.existsSync(rootEsbuildScope) ||
+    fs.existsSync(path.join(nodeModulesDir, 'esbuild', 'package.json'))
+  ) {
+    const rootMismatch = checkEsbuildScope(rootEsbuildScope, platform, arch, '@esbuild');
     if (rootMismatch) return rootMismatch;
   }
 
@@ -160,7 +160,26 @@ export function inspectNodeModulesState(
     }
   }
 
-  // 4. Verify core build/dev packages exist
+  // 4. Check lightningcss native bindings (used by Tailwind v4)
+  try {
+    const topEntries = fs.readdirSync(nodeModulesDir);
+    const lightningNative = topEntries.filter(
+      (name) => name.startsWith('lightningcss-') && !name.includes('wasm')
+    );
+    if (
+      lightningNative.length > 0 &&
+      !lightningNative.some((name) => name.startsWith(`lightningcss-${platformKey}`))
+    ) {
+      return {
+        status: 'platform-mismatch',
+        reason: `Обнаружен ${lightningNative[0]} вместо lightningcss-${platformKey}`,
+      };
+    }
+  } catch {
+    // Ignore read errors
+  }
+
+  // 5. Verify core build/dev packages exist
   const requiredFiles = [
     path.join(nodeModulesDir, 'express', 'package.json'),
     path.join(nodeModulesDir, 'vite', 'package.json'),
@@ -229,27 +248,94 @@ export function resolveLaunchMode(rootDir, options = {}) {
   };
 }
 
+function findBundledNpmCli() {
+  const nodeDir = path.dirname(process.execPath);
+  const candidates = isWin
+    ? [path.join(nodeDir, 'node_modules', 'npm', 'bin', 'npm-cli.js')]
+    : [
+        path.join(nodeDir, '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+        path.join(nodeDir, 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+      ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
 function runNpm(npmArgs, extraEnv = {}) {
   return new Promise((resolve, reject) => {
-    const child = isWin
-      ? spawn('cmd.exe', ['/d', '/s', '/c', `npm ${npmArgs.join(' ')}`], {
-          cwd: __dirname,
-          stdio: 'inherit',
-          shell: false,
-          env: { ...process.env, ...extraEnv },
-        })
-      : spawn('npm', npmArgs, {
-          cwd: __dirname,
-          stdio: 'inherit',
-          shell: false,
-          env: { ...process.env, ...extraEnv },
-        });
+    const mergedEnv = { ...process.env, ...extraEnv };
+    // Never let a user's global npm_config_omit=optional drop @esbuild / @rolldown binaries
+    if (mergedEnv.npm_config_omit && mergedEnv.npm_config_omit.includes('optional')) {
+      delete mergedEnv.npm_config_omit;
+    }
+
+    const npmCli = findBundledNpmCli();
+    let child;
+    if (npmCli) {
+      // Spawning node + npm-cli.js directly avoids cmd.exe quoting, Cyrillic path, and AutoRun bugs on Windows
+      child = spawn(process.execPath, [npmCli, ...npmArgs], {
+        cwd: __dirname,
+        stdio: 'inherit',
+        shell: false,
+        env: mergedEnv,
+      });
+    } else if (isWin) {
+      child = spawn('cmd.exe', ['/d', '/s', '/c', `npm ${npmArgs.join(' ')}`], {
+        cwd: __dirname,
+        stdio: 'inherit',
+        shell: false,
+        env: mergedEnv,
+      });
+    } else {
+      child = spawn('npm', npmArgs, {
+        cwd: __dirname,
+        stdio: 'inherit',
+        shell: false,
+        env: mergedEnv,
+      });
+    }
+
     child.on('error', reject);
     child.on('exit', (code) => {
       if (code === 0) resolve();
       else reject(new Error(`npm ${npmArgs.join(' ')} завершился с кодом ${code}`));
     });
   });
+}
+
+function safeRemoveNodeModules(nodeModulesDir) {
+  if (!fs.existsSync(nodeModulesDir)) return;
+  try {
+    fs.rmSync(nodeModulesDir, {
+      recursive: true,
+      force: true,
+      maxRetries: 8,
+      retryDelay: 300,
+    });
+    return;
+  } catch {
+    // On Windows, Defender/Explorer can temporarily lock files inside node_modules.
+    // Renaming the folder out of the way lets a clean npm install succeed immediately.
+  }
+
+  const backupDir = `${nodeModulesDir}._old_${Date.now()}`;
+  try {
+    fs.renameSync(nodeModulesDir, backupDir);
+    try {
+      fs.rmSync(backupDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+    } catch {
+      console.log(
+        `[MURMaps] Старая папка перемещена в ${path.basename(backupDir)} (можно удалить вручную).`
+      );
+    }
+  } catch (renameErr) {
+    throw new Error(
+      `Не удалось очистить node_modules (${renameErr instanceof Error ? renameErr.message : renameErr}). Закройте программы, открывшие эту папку, и удалите node_modules вручную.`
+    );
+  }
 }
 
 function isPortFree(port) {
@@ -303,13 +389,7 @@ function openBrowser(url) {
   }
 }
 
-async function ensurePureJsExpress(nodeModulesDir) {
-  const expressPkg = path.join(nodeModulesDir, 'express', 'package.json');
-  if (fs.existsSync(expressPkg)) {
-    return;
-  }
-  console.log('[MURMaps] Установка зависимостей (npm install)...');
-  await runNpm(['install', '--include=optional', '--no-audit', '--no-fund']);
+function writePlatformMarker(nodeModulesDir) {
   try {
     fs.writeFileSync(
       path.join(nodeModulesDir, '.murmaps-platform'),
@@ -319,6 +399,45 @@ async function ensurePureJsExpress(nodeModulesDir) {
   } catch {
     // Non-fatal
   }
+}
+
+async function runNpmInstall() {
+  const baseArgs = ['install', '--include=optional', '--no-audit', '--no-fund'];
+  try {
+    await runNpm(baseArgs);
+  } catch (err) {
+    console.log(
+      '[MURMaps] Стандартная установка npm завершилась ошибкой. Повтор с --legacy-peer-deps...'
+    );
+    await runNpm([...baseArgs, '--legacy-peer-deps']);
+    void err;
+  }
+}
+
+async function ensurePureJsExpress(nodeModulesDir) {
+  const expressPkg = path.join(nodeModulesDir, 'express', 'package.json');
+  if (fs.existsSync(expressPkg)) {
+    return;
+  }
+  console.log('[MURMaps] Установка зависимостей (npm install)...');
+  await runNpmInstall();
+  writePlatformMarker(nodeModulesDir);
+}
+
+async function cleanReinstallForCurrentOs(nodeModulesDir, removeLockfile = false) {
+  safeRemoveNodeModules(nodeModulesDir);
+  if (removeLockfile) {
+    const lockFile = path.join(__dirname, 'package-lock.json');
+    if (fs.existsSync(lockFile)) {
+      try {
+        fs.rmSync(lockFile, { force: true });
+      } catch {
+        // Non-fatal
+      }
+    }
+  }
+  await runNpmInstall();
+  writePlatformMarker(nodeModulesDir);
 }
 
 async function ensureNativeDependencies(nodeModulesDir) {
@@ -329,13 +448,9 @@ async function ensureNativeDependencies(nodeModulesDir) {
   if (state.status === 'ok') {
     const markerFile = path.join(nodeModulesDir, '.murmaps-platform');
     if (!fs.existsSync(markerFile)) {
-      try {
-        fs.writeFileSync(markerFile, `${currentPlatformKey}\n`, 'utf8');
-      } catch {
-        // Non-fatal
-      }
+      writePlatformMarker(nodeModulesDir);
     }
-    return;
+    return false;
   }
 
   if (state.status === 'platform-mismatch') {
@@ -343,27 +458,24 @@ async function ensureNativeDependencies(nodeModulesDir) {
     console.log(
       `[MURMaps] Очистка зависимостей от другой ОС и переустановка для ${currentPlatformKey}...`
     );
-    fs.rmSync(nodeModulesDir, {
-      recursive: true,
-      force: true,
-      maxRetries: 6,
-      retryDelay: 250,
-    });
+    // Remove stale cross-OS package-lock.json as well so npm does not skip optional Windows binaries (npm/cli#4828)
+    await cleanReinstallForCurrentOs(nodeModulesDir, true);
   } else {
     console.log(`[MURMaps] ${state.reason}. Установка зависимостей (npm install)...`);
+    await runNpmInstall();
+    writePlatformMarker(nodeModulesDir);
   }
 
-  await runNpm(['install', '--include=optional', '--no-audit', '--no-fund']);
-
-  try {
-    fs.writeFileSync(
-      path.join(nodeModulesDir, '.murmaps-platform'),
-      `${currentPlatformKey}\n`,
-      'utf8'
+  // Post-install sanity check: if npm still missed an optional binary on Windows, do one clean retry without lockfile
+  const afterState = inspectNodeModulesState(nodeModulesDir);
+  if (afterState.status !== 'ok') {
+    console.log(
+      `[MURMaps] После установки обнаружена проблема (${afterState.reason}). Повторная чистая установка для ${currentPlatformKey}...`
     );
-  } catch {
-    // Non-fatal
+    await cleanReinstallForCurrentOs(nodeModulesDir, true);
   }
+
+  return true;
 }
 
 async function main() {
@@ -374,15 +486,27 @@ async function main() {
     reinstall: forceReinstall,
   });
 
+  let reinstalled = false;
   if (plan.needsNativeDeps) {
-    await ensureNativeDependencies(nodeModulesDir);
+    reinstalled = await ensureNativeDependencies(nodeModulesDir);
   } else {
     await ensurePureJsExpress(nodeModulesDir);
   }
 
   if (plan.needsBuild) {
     console.log('[MURMaps] Сборка портативного бандла (npm run build)...');
-    await runNpm(['run', 'build']);
+    try {
+      await runNpm(['run', 'build']);
+    } catch (buildErr) {
+      if (reinstalled) {
+        throw buildErr;
+      }
+      console.log(
+        `[MURMaps] Сборка завершилась ошибкой. Попытка чистой переустановки зависимостей под ${currentPlatformKey}...`
+      );
+      await cleanReinstallForCurrentOs(nodeModulesDir, true);
+      await runNpm(['run', 'build']);
+    }
   }
 
   const desiredPort = Number(process.env.PORT || 3000);
