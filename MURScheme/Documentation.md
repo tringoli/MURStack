@@ -1,8 +1,8 @@
 # MURScheme — Техническая документация для разработчиков
 
-> *Актуально на 8 ноября 2026 года*
-> 
-> Версия кода: **beta 6**. Документ описывает архитектуру, модель данных, алгоритмы рендеринга и пучкования, систему локализации, библиотеку векторных иконок, многослойный экспорт, точки расширения и подводные камни.
+> *Актуально на 18 декабря 2026 года*
+>
+> Версия кода: **beta 7**. Документ описывает архитектуру моно-файла, модель состояния `STATE`, конвейер рендеринга SVG, алгоритм пучкования по общим нодам, расширенные стили линий/станций/пересадок/бейджей, систему ввода и мультивыделения, локализацию, библиотеку векторных иконок, многослойный экспорт, точки расширения и известные особенности кодовой базы.
 
 ---
 
@@ -12,17 +12,17 @@
 2. [Карта модулей и порядок загрузки](#2-карта-модулей-и-порядок-загрузки)
 3. [Модель состояния `STATE`](#3-модель-состояния-state)
 4. [История изменений `HISTORY`](#4-история-изменений-history)
-5. [Конвейер рендеринга SVG и авто-контраст](#5-конвейер-рендеринга-svg-и-авто-контраст)
+5. [Конвейер рендеринга SVG, слои и авто-контраст](#5-конвейер-рендеринга-svg-слои-и-авто-контраст)
 6. [Координаты, трансформации и LOD](#6-координаты-трансформации-и-lod)
 7. [Математические утилиты](#7-математические-утилиты)
-8. [Пучки линий: полный алгоритм и стягивание к корневой линии](#8-пучки-линий-полный-алгоритм-и-стягивание-к-корневой-линии)
-9. [Геометрия станций и пропорциональные подписи](#9-геометрия-станций-и-пропорциональные-подписи)
+8. [Пучки линий и приоритизация (`recalculateBundlesBySharedNodes`)](#8-пучки-линий-и-приоритизация-recalculatebundlesbysharednodes)
+9. [Геометрия станций, стилей линий, пересадок и подписей](#9-геометрия-станций-стилей-линий-пересадок-и-подписей)
 10. [Терминалы: генерация, раскладка и связь с подписями](#10-терминалы-генерация-раскладка-и-связь-с-подписями)
-11. [Система ввода](#11-система-ввода)
-12. [Инструменты (`tools`) и конечные автоматы](#12-инструменты-tools-и-конечные-автоматы)
+11. [Система ввода, навигация и мультивыделение](#11-система-ввода-навигация-и-мультивыделение)
+12. [Инструменты (`tools`), стрелки и номера на линиях (UX 2.0)](#12-инструменты-tools-стрелки-и-номера-на-линиях-ux-20)
 13. [Выделение, панели свойств, свободный текст и POI](#13-выделение-панели-свойств-свободный-текст-и-poi)
 14. [Контекстное меню](#14-контекстное-меню)
-15. [Экспорт (SVG, Растр, PdfCraft, VectorCraft, FigCraft, PhotoCraft .ora)](#15-экспорт-svg-растр-pdfcraft-vectorcraft-figcraft-photocraft-ora)
+15. [Экспорт (SVG, Растр, PDF, PdfCraft, VectorCraft, FigCraft, PhotoCraft .ora)](#15-экспорт-svg-растр-pdf-pdfcraft-vectorcraft-figcraft-photocraft-ora)
 16. [Share / Read-Only](#16-share--read-only)
 17. [I18N — двунаправленная локализация и авто-наблюдатель](#17-i18n--двунаправленная-локализация-и-авто-наблюдатель)
 18. [DBG — консоль отладки](#18-dbg--консоль-отладки)
@@ -37,859 +37,436 @@
 
 ## 1. Архитектура и философия
 
-MURScheme построен как **моно-файл** без сборщика: единственный HTML-документ с inline-CSS (адаптация темы GTK Adwaita Dark) и inline-JS. Такой выбор даёт:
+MURScheme построен как **моно-файл** без сборщика: единственный HTML-документ (`MURScheme.html`) с inline-CSS (адаптация темы **GTK Adwaita Dark**) и inline-JS. Такой подход обеспечивает:
 
-- **Автономность** — достаточно открыть HTML-файл в любом браузере. Опциональные CDN-библиотеки (`JSZip` и `pako`) используются только при экспорте послойных архивов `.ora` (PhotoCraft) и сжатых послойных `.pdf` (PdfCraft).
-- **Простой шаринг** — проект можно сохранить в `.json`, упаковать в полностью автономный HTML-файл режима чтения (`MURScheme_view.html`) или передать через `#data=`-ссылку.
-- **Прозрачный код** — отсутствие транспиляции, сборщиков и `node_modules`.
+- **Автономность** — достаточно открыть `MURScheme.html` в любом современном браузере без сервера и установки. Опциональные CDN-библиотеки (`JSZip 3.10.1` и `pako 2.1.0`) используются только для сборки послойных архивов `.ora` (PhotoCraft) и сжатых послойных `.pdf` (PdfCraft).
+- **Простой шаринг** — проект сохраняется в `.json`, упаковывается в автономный HTML-файл режима просмотра (`MURScheme_view.html`) или передаётся в URL-хэше `#data=...`.
+- **Прозрачность кода** — отсутствие транспиляции, бандлеров и `node_modules`.
 
 Ключевые архитектурные принципы:
 
 | Принцип | Реализация |
 |---|---|
-| **Единое состояние** | Все данные схемы лежат в одном объекте `STATE`. Никаких параллельных подсистем. |
-| **Императивный рендер** | Функции `render*()` пересобирают свои SVG-слои с нуля (`innerHTML = ''`), что исключает рассинхронизацию DOM и данных. |
-| **Ручный DOM** | Прямая работа с `document.createElementNS('http://www.w3.org/2000/svg', ...)` для всех графических примитивов. |
-| **Изоляция модулей через объекты** | `I18N`, `DBG`, `STATE`, `HISTORY`, `SMOOTH_NAV`, `MURSchemeAPI` живут в области видимости скрипта и взаимодействуют через `STATE`. |
-| **Прогрессивное сохранение** | `HISTORY` хранит JSON-снимки `STATE` (до 40 шагов), а сериализация проекта автоматически конвертирует `Set` (`deletedAutoKeys`, `selectedRootNodeIndices`) в массивы и обратно. |
-| **Read-only режим** | Один CSS-класс `body.read-only-mode` полностью скрывает панели редактирования и включает режим интерактивного просмотра. |
-| **Слои по z-порядку SVG** | Каждый класс объектов рендерится в изолированную группу `<g>` внутри `#world-layer`, которая при экспорте напрямую мапится в слои Inkscape / Figma / OpenRaster / PDF OCG. |
+| **Единое состояние** | Все данные схемы и служебные флаги интерфейса хранятся в одном объекте `STATE`. |
+| **Императивный рендер** | Функции `render*()` полностью пересобирают свои SVG-слои (`innerHTML = ''`), исключая рассинхронизацию DOM и модели данных. |
+| **Ручной SVG DOM** | Прямое создание примитивов через `document.createElementNS('http://www.w3.org/2000/svg', ...)`. |
+| **Логическое разделение через объекты** | `I18N`, `DBG`, `STATE`, `HISTORY`, `SMOOTH_NAV`, `MURSchemeAPI` находятся в области видимости основного скрипта и обмениваются данными через `STATE`. |
+| **Снимки истории** | `HISTORY` хранит JSON-снимки `STATE` (стеки `undoStack` / `redoStack`). |
+| **Read-only режим** | Класс `body.read-only-mode` и флаг `STATE.isReadOnly` скрывают панели редактирования и переводят холст в режим просмотра. |
+| **Изолированные слои SVG** | Каждый тип объектов рисуется в отдельной группе `<g>` внутри `#world-layer`, что напрямую транслируется в слои при экспорте в Inkscape / Figma / OpenRaster / PDF OCG. |
 
 ---
 
 ## 2. Карта модулей и порядок загрузки
 
-Скрипты выполняются строго сверху вниз. Перед основным скриптом подключены:
-1. Изолированный перехватчик критических ошибок парсинга `window.addEventListener('error', ...)`.
-2. Скрипты `jszip.min.js` и `pako.min.js` (для формирования `.ora` и FlateDecode-потоков в `.pdf`).
+Структура `MURScheme.html` сверху вниз:
 
-### Модули (в порядке объявления)
+1. `<style>` (строки ~10–1008) — стили GTK Adwaita Dark, адаптивная верстка, мобильная панель-шторка, стили `read-only-mode`.
+2. `<body>` (строки ~1010–3029) — верхняя панель `<header>`, рабочая область `#viewport` с `<svg id="canvas-svg">`, правая аккордеон-панель свойств и списков, контекстное меню `#ctx-menu`, консоль отладки `#debug-console-drawer`.
+3. `<script>` (строки ~3030–3044) — изолированный перехватчик критических ошибок загрузки/парсинга.
+4. Внешние библиотеки (строки ~3047–3048): `jszip.min.js` (`3.10.1`) и `pako.min.js` (`2.1.0`).
+5. Основной `<script>` (строки ~3073–20775).
 
-|**Модуль**|**Ответственность**|
-|---|---|
-|**МОДУЛЬ 0: I18N**|Двунаправленные словари RU/EN, шаблоны `patterns`, обратный словарь `_reverseLookup`, `t()`, `applyToDOM()`, `MutationObserver` и загрузка `.json`-локалей из `<select id="ui-lang-select">`|
-|**МОДУЛЬ 1: DBG**|Логирование с цветовой индикацией, перевод логов на лету (`translateLogText`), счётчик ошибок, тесты DOM и рендера|
-|**МОДУЛЬ 2: STATE & HISTORY**|Единый объект состояния `STATE`, стек `undoStack`/`redoStack`, сбор используемой палитры `getUsedPalette()`|
-|**МОДУЛЬ 3: Math & Geometry**|`screenToWorld`, `snapToGrid`, `snapAngle`, `getOffsetPoints`, `buildSmoothPath`, `buildSmoothClosedPath`, `getStationVisualGeometry`, `computeBestCircle`|
-|**МОДУЛЬ 4: Renderers**|Авто-контраст и авто-окантовка текста (`applyTextAutoOutline`), `renderGrid`, `renderTerrain`, `renderTerrainLabels`, `renderDecorations`, `renderLines`, `renderHandles`, `computeTerminalBadgeLayout`, `renderTerminals`, `renderStations`, `renderStationLabel`, `renderTransfers`, `renderLegend`, `refreshCanvas`|
-|**МОДУЛЬ 5: Selection & Props UI**|`selectLine`, `selectStation`, `selectTerminal`, `selectTransfer`, `selectDecoration`, `selectTariffZone`, `selectTerrainLabel`, `selectPoiObject`, синхронизация форм и списков сайдбара|
-|**МОДУЛЬ 6: Editing & Bundles**|Авто-расстановка станций, постройка пересадок, умные пучки (`computeSmartCorridorBundles`, `alignSharedCorridorNodes`), стягивание к нодам корневой линии (`syncByRootLineNodes`), кисть местности, авто-перевод карты|
-|**МОДУЛЬ 7: Export**|`getExportFraming`, `prepareExportClone` (с инлайнингом `<use href="#mi-...">`), `exportSvg`, `exportCleanRaster`, `exportOpenRaster` (`.ora`), `exportLayeredPdfCraft` (послойный PDF с альфа-каналом), `exportPdfOrCraft` (`VectorCraft` / `FigCraft`)|
-|**МОДУЛЬ 8: Events, Share & Init**|Контекстное меню `#ctx-menu`, `setTool`, `setupEventListeners`, `generateShareLink`, `downloadStandaloneShare`, `init`, мультивыделение и перетаскивание групп|
-|**МОДУЛЬ 9: Quick UI & SVG Icons API**|Быстрый UI стрелок и номеров на линии, динамическая библиотека 25 000+ иконок Material/Iconify API с кэшем `localStorage` и русско-английским поиском|
+### Логические модули основного скрипта (в порядке объявления)
+
+| Модуль | Диапазон / ключевые символы | Ответственность |
+|---|---|---|
+| **I18N** | ~3073–4358 (`I18N`) | Двунаправленные словари RU/EN, шаблоны `patterns`, обратный словарь `_reverseLookup`, `t()`, `applyToDOM()`, `MutationObserver` и загрузка `.json`-локалей |
+| **DBG** | ~4359–4567 (`DBG`, `window.onerror`) | Логирование, перевод логов при смене языка, счётчик ошибок, тесты диагностики DOM и рендера (`runDiagnosticsTest`, `dumpStateToLog`, `runRenderTest`, `triggerTestError`) |
+| **STATE & HISTORY** | ~4568–4797 (`STATE`, `HISTORY`) | Единое состояние схемы, `createStateSnapshot()`, `getUsedPalette()`, `pushHistory()`, `applyUndo()`, `applyRedo()` |
+| **Трансформации и геометрия** | ~4798–6166 | `bind()`, `applyTransform()`, `updateCanvasFrameOverlayFast()`, `screenToWorld()`, `snapToGrid()`, `snapAngle()`, `getOffsetPoints()`, `buildSmoothPath()`, `buildSmoothClosedPath()`, `getLineAllPaths()`, `getLinesAtStation()`, `getStationVisualGeometry()`, `computeTerminalBadgesLayout()`, `computeBestCircle()`, `sanitizePathPoints()` |
+| **Авто-контраст и рендереры** | ~6167–11661 | `getContrastColor()`, `applyTextAutoOutline()`, `updateSubstrate()`, `renderGrid()`, `renderTerrain()`, `renderTerrainLabels()`, `renderDecorations()`, `createArrowSvgElement()`, `appendPortalBrackets()`, `renderLines()`, `renderHandles()`, `generateAutoTerminals()`, `computeTerminalBadgeLayout()`, `computeLabelPlacementAroundBox()`, `renderTerminals()`, `renderStations()`, `renderStationLabel()`, `renderTransfers()`, `renderLegend()`, `renderTempLine()`, `renderMapInfo()`, `renderCanvasFrame()`, `refreshCanvas()` |
+| **Выделение и UI свойств** | ~11662–13624 | Аккордеоны (`toggleAccordion`, `initDynamicAccordions`), панели `selectLine`, `selectStation`, `selectTerminal`, `selectTransfer`, `selectDecoration`, `selectTariffZone`, `selectTerrainLabel`, `selectPoiObject`, приоритизация линий (`moveLineBasePriority`), списки сайдбара, синхронизация форм терминалов и легенды |
+| **Перевод карты, пучки и кисть** | ~13625–14654 | `translateText()`, `autoTranslateAllMap()`, `autoPlaceStationsOnActiveLine()`, `finishCurrentLine()`, `recalculateBundlesBySharedNodes()`, `autoBundleLines()`, `resetAllBundles()`, `syncBundleCorridorPoints()`, `applyTerrainBrush()`, `floodFillTerrain()` |
+| **Конвейер экспорта** | ~14655–15785 | `getExportFraming()`, `prepareExportClone()`, `ensureAllProjectIconsLoaded()`, `buildCleanExportSvg()`, `createCleanSvgCloneForExport()`, `exportSvg()`, `exportCleanRaster()`, `exportPdf()`, `exportOpenRaster()`, `getEmbeddedFontCss()`, `buildLayeredPdfWithAlpha()`, `exportLayeredPdfCraft()`, `exportPdfOrCraft()` |
+| **Инструменты, события, навигация и Share** | ~15786–19096 | `setTool()`, `setupEventListeners()`, `SMOOTH_NAV`, буфер обмена (`copySelectedItems`, `pasteClipboardItems`, `deleteSelectedItems`), `generateShareLink()`, `downloadStandaloneShare()`, `copyOnlineShareLink()`, `checkReadOnlyUrl()`, `init()` |
+| **Мультивыделение и `MURSchemeAPI`** | ~19097–19491 | `normalizeMultiItem()`, `toggleMultiSelectionItem()`, `startMultiSelectionDrag()`, `startWholeLineDrag()`, `updateGroupDrag()`, `finishGroupDrag()`, `window.MURSchemeAPI` |
+| **UX 2.0 стрелок/бейджей, Marquee, мобильная панель и Iconify** | ~19492–20775 | `switchLineFeatureSubtab()`, `syncLineArrowsAndBadgesModernUI()`, `createBadgeShapeSVG()`, `drawInteractiveBadgeNode()`, `DOMContentLoaded` (рамка выделения `Shift + ЛКМ`, Ghost Preview, шторка мобильной панели), библиотека иконок (`COMMON_MATERIAL_ICONS`, `ICON_SEARCH_SYNONYMS`, `ensureIconLoaded`, `searchMaterialIconsApi`, `refreshPoiMaterialPickerUI`) |
+
+---
 
 ## 3. Модель состояния `STATE`
 
-JavaScript
-
-```
-STATE = {
+```javascript
+const STATE = {
   // --- Параметры сетки и инструментария ---
   gridStep: 24,
-  angleSnap: 45,          // 0 | 15 | 30 | 45 | 60 | 75 | 90
+  angleSnap: 45,               // 45 | 15 | 30 | 60 | 75 | 90 | 0
   smoothCurve: true,
   syncFontSize: true,
   currentTool: 'select',
   pinnedSections: ['acc-sec-selected'],
 
   // --- Навигация и детализация ---
-  zoom: 1, panX: 400, panY: 250,
-  lodLevel: 3,            // 1..5
+  zoom: 1,
+  panX: 400,
+  panY: 250,
+  lodLevel: 3,                 // 1..5
 
   // --- Инфо карты и рамка кадра ---
-  mapInfo: { title: '', attribution: '', showTitle: true, showAttribution: true, titleSize: 16, attributionSize: 11 },
-  canvasFrame: { enabled: false, x: 0, y: 0, width: 1920, height: 1080 },
+  mapInfo: {
+    title: '',
+    attribution: '',
+    showTitle: true,
+    showAttribution: true,
+    titleSize: 16,
+    attributionSize: 11
+  },
+  canvasFrame: {
+    enabled: false,
+    x: 0,
+    y: 0,
+    width: 1920,
+    height: 1080
+  },
 
-  // --- Выделение ---
-  activeLineId: null,
-  activeDecorId: null,
-  selectedStationId: null,
-  selectedTransferId: null,
-  selectedTerrainLabelId: null,
-  selectedTariffZoneId: null,
-  selectedTerminalId: null,
-  arrowFirstNode: null,
-  badgeFirstNode: null,
+  // --- Выделение, API и режим просмотра ---
   multiSelection: [],
-  selectedRootNodeIndices: new Set(), // индексы нод корневой линии для притяжения пучка
+  marqueeBox: null,
+  groupDrag: null,
+  clipboard: null,
+  isReadOnly: false,
+  customLayers: {},
 
-  // --- Глобальные стили и авто-контраст ---
-  globalStyles: {
-    fontFamily: 'Manrope, sans-serif',
-    labelAngle: 315,
-    labelColor: '#0f172a',
-    sublabelColor: '#94a3b8',
-    fontSize: 12,
-    lineWidth: 6.5,
-    shadowMode: 'none',               // 'none' | 'all' | 'lines' | 'decor'
-    canvasBg: '#ffffff',
-    canvasOpacity: 100,
-    substrateImageUrl: '',
-    substrateOpacity: 0.85,
-    substrateX: -1000, substrateY: -1000, substrateWidth: 4000, substrateHeight: 3000,
-    labelPos: 'top-right',
-    excludeManualStations: true,
-    curveRadius: 18,
-    syncFontSize: true,
-    autoTextContrast: true,           // авто-контраст текста от яркости холста
-    textContrastCustom: false,
-    textContrastColor: '#0f172a',
-    autoOutlineLabels: true,          // авто-окантовка подписей
-    autoOutlineIntersectionOnly: true,// включать окантовку только при пересечении с путями/станциями
-    autoOutlineColor: '#ffffff',
-    autoOutlineWidth: 3
+  // --- Подложка, сетка и фон ---
+  bgColor: '#1e1e1e',
+  showGrid: true,
+  gridOpacity: 0.25,
+  substrate: {
+    url: null,
+    x: 0,
+    y: 0,
+    scale: 1,
+    opacity: 0.35,
+    visible: true
   },
 
-  // --- Глобальные настройки конечных терминалов ---
-  terminalsSettings: {
+  // --- Глобальные настройки стиля ---
+  fontFamily: "'Inter', sans-serif",
+  globalFontSize: 12,
+  stationStyle: 'circle',      // 'circle' | 'tick' | 'pill' | 'square' | 'diamond' | 'minimal'
+  lineWidth: 6,
+  stationRadius: 6,
+  bundleGap: 1.5,
+  autoContrast: true,
+  textOutline: true,
+
+  // --- Терминалы и легенда ---
+  terminals: {
+    enabled: true,
     autoGenerate: true,
-    titleText: '', subtitleText: '', subtitleColor: '#94a3b8',
-    attach: 'track-exact',            // 'track-exact' | 'track-butt' | 'line-end' | 'on-line' | 'offset'
-    offsetDist: 0, offsetSide: 'auto',
-    align: 'vertical',
-    badgeStyle: 'square',
-    badgeSize: 9.5,
-    borderMode: 'none', borderColor: '#0f172a', borderWidth: 1.8,
-    bgMode: 'contrast', bgColor: '#e2e8f0',
-    overlapMode: 'replace-station'    // 'badges-only' | 'both' | 'hide-terminal' | 'replace-station'
+    items: []                  // [{ id, lineId, pointIdx, branchIdx, text, x, y, shape, size, manualPos, ... }]
   },
-
-  // --- Легенда ---
   legend: {
-    show: true, x: 100, y: 100,
-    title: 'Список маршрутов', subtitle: '', subtitleColor: '#94a3b8',
-    template: 'table', columns: 1,
-    logoType: 'none', logoSymbol: '🚋', logoImageUrl: '',
-    angle: 0, titleFontSize: 15, fontSize: 12,
-    width: 320, autoWidth: true, autoHeight: true,
-    opacity: 0.94, bgColor: '#ffffff', borderWidth: 1.5, borderColor: '#cbd5e1', radius: 8,
-    notes: []
+    enabled: true,
+    x: 40,
+    y: 40,
+    title: 'Легенда',
+    columns: 1,
+    bgOpacity: 0.85,
+    showEmpty: false,
+    items: []
   },
 
-  // --- Коллекции объектов ---
-  lines: [], stations: [], terminals: [], transfers: [], decorations: [],
-  terrainLayers: [ ... ],
-  tariffZones: [],
-  terrainLabels: [],                  // свободные текстовые надписи (isPoi: false) и объекты POI (isPoi: true)
-  deletedAutoKeys: new Set()
-}
+  // --- Данные схемы ---
+  lines: [],                   // [{ id, name, color, width, style, dash, casing, points, branches, arrows, badges, ... }]
+  stations: [],                // [{ id, name, nameEn, x, y, lineIds, style, radius, labelPos, labelOffset, ... }]
+  transfers: [],               // [{ id, stationIds, style, color, width, manualShape, ... }]
+  decorations: [],             // [{ id, type, points, color, width, fill, opacity, text, ... }]
+  tariffZones: [],             // [{ id, name, points, color, opacity, borderStyle, ... }]
+  terrain: {                   // Карта рельефа/воды/парков (сетка ячеек или полигоны)
+    cellSize: 24,
+    cells: {},                 // "gx,gy": 'water' | 'park' | 'urban' | ...
+    opacity: 0.5,
+    smooth: true
+  },
+  terrainLabels: [],           // [{ id, text, x, y, angle, size, color, type }]
+  poiObjects: [],              // [{ id, icon, label, x, y, size, color, bgColor, shape }]
+
+  // --- Текущие активные выделения ---
+  selectedLineId: null,
+  selectedStationId: null,
+  selectedTerminalId: null,
+  selectedTransferId: null,
+  selectedDecorationId: null,
+  selectedTariffZoneId: null,
+  selectedTerrainLabelId: null,
+  selectedPoiId: null,
+
+  // --- Временное состояние рисования ---
+  drawingLine: null,
+  drawingBranch: null,
+  drawingDeco: null,
+  drawingZone: null
+};
 ```
 
-### Обновлённые схемы объектов в `beta 6`
-
-#### `Station` (Остановка)
-
-Помимо базовых полей (`id, name, subname, i18n, x, y, style, colorMode, customColor, tickShift, labelPos, labelAngle, lineIds`), объект станции поддерживает индивидуальные габариты и типографику:
-
-  
-
-JavaScript
-
-```
-{
-  // Кастомные габариты и граница иконки/засечки станции:
-  customWidth: Number | undefined,
-  customHeight: Number | undefined,
-  customBorderWidth: Number | undefined,
-  customBorderColorOn: Boolean,
-  customBorderColor: '#0f172a',
-
-  // Индивидуальные настройки текстового блока подписи:
-  labelFontSize: Number | undefined,
-  sublabelFontSize: Number | undefined,
-  labelLineHeight: Number | undefined,
-  labelSpacing: Number,
-  labelColor: '#0f172a',
-  subcolor: '#94a3b8',
-  bold: Boolean,
-  italic: Boolean,
-  textAnchor: 'auto' | 'start' | 'middle' | 'end',
-  labelOffsetX: Number,
-  labelOffsetY: Number,
-
-  // Иконки маршрутов возле подписи:
-  showBadges: Boolean,
-  badgeShape: 'circle' | 'square' | 'rect',
-  badgePos: 'left' | 'right' | 'top' | 'bottom' | 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right',
-  badgeSize: 10
-}
-```
-
-#### `TerrainLabel` (Свободная текстовая надпись, `isPoi: false`)
-
-Свободный текст полностью унифицирован с подписями станций:
-
-  
-
-JavaScript
-
-```
-{
-  id: 'tlab-...',
-  isPoi: false,
-  x: Number, y: Number,
-  text: String,                   // многострочный основной текст (\n)
-  subtext: String,                // многострочная вторичная подпись (\n)
-  i18n: { ru, en },
-  labelPos: 'center' | 'top-right' | 'top-left' | 'bottom-right' | 'bottom-left' | 'top' | 'bottom' | 'right' | 'left',
-  size: Number | undefined,       // кегль основной надписи (undefined = Авто)
-  subsize: Number | undefined,    // кегль вторичной надписи (undefined = Авто)
-  lineHeight: Number | undefined, // межстрочный интервал (undefined = Авто)
-  spacing: Number,                // разрядка букв (px)
-  color: '#0f172a',
-  subcolor: '#94a3b8',
-  customColorMain: Boolean,       // приоритет пользовательского цвета над глобальным авто-контрастом
-  customColorSub: Boolean,
-  outlineWidth: Number,
-  outlineColor: '#ffffff',
-  bold: Boolean,
-  italic: Boolean,
-  anchor: 'auto' | 'start' | 'middle' | 'end',
-  baseline: 'auto' | 'middle' | 'hanging' | 'alphabetic',
-  fontFamily: String,
-  angle: Number,
-  // Привязка бейджей маршрутов к свободному тексту:
-  showBadges: Boolean,
-  badgeShape: 'circle' | 'square' | 'rect',
-  badgePos: 'left' | 'right' | 'top' | 'bottom' | 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right',
-  badgeSize: 10,
-  lineIds: []
-}
-```
-
-#### `PoiObject` (Объект / Иконка на карте, `isPoi: true`)
-
-Хранится в `STATE.terrainLabels` с флагом `isPoi: true`:
-
-  
-
-JavaScript
-
-```
-{
-  id: 'poi-...',
-  isPoi: true,
-  x: Number, y: Number,
-  poiType: 'material' | 'image' | 'emoji' | 'pin',
-  poiShape: 'circle' | 'square' | 'rect' | 'triangle', // форма подложки бейджа
-  imageUrl: '#mi-directions_bus' | 'data:image/...',
-  iconSvgData: { viewBox: '0 0 24 24', inner: '<path .../>' }, // вшитый вектор для офлайн-рендера и .json
-  text: '📍',                     // символ для режима emoji / pin
-  color: '#ffffff',               // цвет самой иконки
-  showBgPlate: true,              // показывать ли цветную плашку-бейджик под иконкой
-  bgColor: '#3584e4',             // цвет фона бейджа
-  autoContrast: true,             // авто-контраст обводки бейджа относительно фона холста
-  size: 28,
-  opacity: 100,
-  angle: 0,
-  // Надпись внутри иконки:
-  showInnerLabel: Boolean,
-  innerLabelText: String,
-  innerLabelSize: 11,
-  innerLabelColor: '#ffffff',
-  // Внешняя подпись объекта:
-  label: String,
-  sublabel: String,
-  labelPos: 'bottom' | 'top' | 'right' | 'left' | 'none',
-  labelSize: 12,
-  sublabelSize: Number | undefined,
-  labelLineHeight: Number | undefined,
-  labelColor: '#0f172a',
-  sublabelColor: '#94a3b8',
-  labelBold: true,
-  labelItalic: false
-}
-```
+---
 
 ## 4. История изменений `HISTORY`
 
-- Стек `HISTORY.undoStack` хранит до 40 JSON-снимков (`createStateSnapshot()`).
-    
-      
-    
-- При вызове `pushHistory()` стек `redoStack` очищается.
-    
-      
-    
-- `pushHistory()` вызывается перед началом структурных операций (`mousedown` при перемещении, создание/удаление объекта, применение групповых алгоритмов) и на событии `change` (но не на каждом шаге ползунка `input`).
-    
-      
-    
+Объект `HISTORY` реализует стек Undo/Redo через сериализацию состояния:
 
-## 5. Конвейер рендеринга SVG и авто-контраст
+- `HISTORY.undoStack` / `HISTORY.redoStack` — массивы JSON-строк (лимит глубины: 50–100 шагов).
+- `createStateSnapshot()` — сериализует только персистентные данные схемы (исключая временные флаги вроде `groupDrag`, `marqueeBox`, `drawingLine`).
+- `pushHistory(reason)` — сохраняет снимок в `undoStack`, очищает `redoStack`, обновляет состояние кнопок в `<header>`.
+- `applyUndo()` / `applyRedo()` — восстанавливает `STATE`, перепривязывает выделения (сбрасывая несуществующие ID) и вызывает `refreshCanvas()` + обновление сайдбара.
 
-### Авто-контраст и авто-окантовка подписей
+---
 
-В `МОДУЛЕ 4` реализованы три функции, отвечающие за читаемость текста на любом фоне и поверх линий:
+## 5. Конвейер рендеринга SVG, слои и авто-контраст
 
-  
+Внутри `<svg id="canvas-svg">` находится единая трансформируемая группа `<g id="world-layer">`. Порядок дочерних слоёв (снизу вверх по Z-индексу):
 
-1. **`getContrastColor(hexColor)`** — вычисляет относительную яркость `lum = (0.299*R + 0.587*G + 0.114*B) / 255` и возвращает `'#0f172a'` (для светлого фона, `lum > 0.55`) или `'#ffffff'` (для тёмного).
-    
-      
-    
-2. **`getEffectivePrimaryTextColor(customFallback)` / `getEffectiveSecondaryTextColor(customFallback)`** — если включён `STATE.globalStyles.autoTextContrast`, автоматически переключает цвет текста между тёмным и светлым в зависимости от цвета холста `canvasBg`. Для свободного текста (`TerrainLabel`), если пользователь явно выбрал свой цвет через палитру (`customColorMain = true` / `customColorSub = true`), пользовательский цвет имеет приоритет над авто-контрастом.
-    
-      
-    
-3. **`applyTextAutoOutline(svgTextEl, worldX, worldY, approxW, approxH, isSub, ignoreStationId)`** — если включён `autoOutlineLabels`, проверяет пересечение габаритного бокса текста с любыми линиями, декорациями или соседними станциями через `doesBoxIntersectAnyTrack(...)`. При обнаружении пересечения добавляет тексту атрибут `paint-order="stroke fill"` с обводкой цвета холста (`autoOutlineColor`), причём для вторичных подписей (`isSub = true`) толщина обводки масштабируется коэффициентом `0.45`, чтобы мелкий шрифт не залипал.
-    
-      
-    
+1. `#layer-substrate` — растровая подложка (карта-референс).
+2. `#layer-grid` — координатная сетка (с шагом `STATE.gridStep`).
+3. `#layer-terrain` — слои местности (вода, парки, районы).
+4. `#layer-tariff-zones` — тарифные зоны (полупрозрачные полигоны с контуром).
+5. `#layer-decorations` — декоративные элементы (реки, дороги, рамки, свободный текст).
+6. `#layer-terrain-labels` — подписи объектов местности.
+7. `#layer-lines` — линии транспорта, обводки (casing), стрелки направления, номера/бейджи на линиях и порталы.
+8. `#layer-transfers` — контуры и соединители пересадочных узлов.
+9. `#layer-stations` — маркеры станций и их подписи.
+10. `#layer-terminals` — конечные бейджи/терминалы линий.
+11. `#layer-poi` — объекты интереса (POI) с векторными иконками Material Icons / Iconify.
+12. `#layer-handles` — интерактивные узлы редактирования (вершины линий, контрольные точки, ручки перетаскивания).
+13. `#layer-temp` — превью строящейся линии, Ghost Preview, рамка выделения Marquee.
+14. `#layer-legend` — блок легенды схемы.
+15. `#layer-map-info` — заголовок и атрибуция карты.
+16. `#layer-canvas-frame` — визуальная рамка области кадра/экспорта.
+
+### Авто-контраст и обводка текста
+
+- `getContrastColor(hex)` вычисляет относительную яркость (luminance) цвета и возвращает `#ffffff` или `#111111`.
+- `applyTextAutoOutline(textEl)` при включённом `STATE.textOutline` добавляет SVG-атрибут `paint-order: stroke` и `stroke` цветом фона `STATE.bgColor`, чтобы подписи читались поверх линий и подложки.
+
+---
 
 ## 6. Координаты, трансформации и LOD
 
-Трансформация камеры накладывается только на `<g id="world-layer">` через `translate(panX, panY) scale(zoom)`. Все координаты объектов внутри слоёв — мировые.
+- **Экран $\leftrightarrow$ Мир**: `screenToWorld(clientX, clientY)` переводит координаты события мыши в мировые координаты SVG с учётом `getBoundingClientRect()`, `STATE.panX`, `STATE.panY` и `STATE.zoom`.
+- **Трансформация мира**: `applyTransform()` задаёт `transform="translate(panX, panY) scale(zoom)"` на `#world-layer` и обновляет быстрый оверлей рамки кадра (`updateCanvasFrameOverlayFast()`).
+- **LOD (`STATE.lodLevel`)**: уровни детализации от `1` до `5` управляют видимостью мелких подписей, второстепенных узлов и плотностью сетки при сильном отдалении камеры.
 
-  
-
-Уровни детализации (`STATE.lodLevel`, от 1 до 5) пересчитываются в `refreshCanvas()` в зависимости от `STATE.zoom`:
-
-  
-
-- **LOD 1 (`zoom < 0.35`)**: станции рендерятся как точки `r=3`, скрыты подписи станций, пересадки и подписи местности.
-    
-      
-    
-- **LOD 2 (`zoom < 0.6`)**: скрыты `terrainLabels` (`renderTerrainLabels` завершается досрочно) и вторичные подписи станций.
-    
-      
-    
-- **LOD 3–5 (`zoom >= 0.6`)**: полная отрисовка всех элементов и навигации вдоль трасс.
-    
-      
-    
+---
 
 ## 7. Математические утилиты
 
-Помимо базовых проекций (`distToSegmentSquared`, `projectPointOnSegment`, `getSegmentsIntersection`, `isPointInsidePolygon`, `computeBestCircle`, `sanitizePathPoints`), модуль предоставляет:
+- `snapToGrid(x, y)` — привязка координат к ближайшему узлу сетки `STATE.gridStep`.
+- `snapAngle(p0, p1, stepDeg)` — привязка сегмента к октолинеарным (45°) или произвольным угловым шагам (15°/30°/60°/90°).
+- `getOffsetPoints(points, offset)` — построение эквидистантной (смещённой) полилинии для параллельных линий в пучках с корректной обработкой острых углов (miter limit).
+- `buildSmoothPath(points, radius)` и `buildSmoothClosedPath(points, radius)` — скругление углов полилиний квадратичными кривыми Безье (`Q`) с адаптивным радиусом, не превышающим половину длины прилегающего сегмента.
+- `computeBestCircle(points)` — вычисление описанной окружности для групповых пересадок.
+- `sanitizePathPoints(points)` — удаление дублирующихся и коллинеарных точек перед рендером и пучкованием.
 
-  
+---
 
-- **`getLineSegmentOffsetUnit(line, pathIdx, segIdx)`** — возвращает суммарное смещение конкретного сегмента линии в единицах пучка: базовый `line.offset` + локальный `line.segmentOffsets["pathIdx:segIdx"]`.
-    
-      
-    
-- **`getBundleGapValue()`** — возвращает `0`, если отмечен чекбокс `#bundle-no-gap` («Без зазоров между линиями пучка»), иначе числовое значение из `#bundle-gap-input` (по умолчанию `2.5px`).
-    
-      
-    
+## 8. Пучки линий и приоритизация (`recalculateBundlesBySharedNodes`)
 
-## 8. Пучки линий: полный алгоритм и стягивание к корневой линии
+Алгоритм автоматического пучкования (bundling) разводит параллельно идущие линии, разделяющие общие сегменты (по совпадающим парам узлов):
 
-### 8.1–8.7. Параллельное смещение и концентрические дуги
+1. Для каждого сегмента `(A, B)` собираются все линии, проходящие через него (в прямом или обратном направлении).
+2. Линии сортируются по базовому приоритету (`basePriority`, управляемому через `moveLineBasePriority()`).
+3. Вычисляется боковое смещение (`offset`) каждой линии относительно оси коридора с учётом ширин линий и `STATE.bundleGap`.
+4. `syncBundleCorridorPoints()` синхронизирует геометрию при перетаскивании общих узлов, чтобы пучок двигался как единое целое.
+5. `autoBundleLines()` и `resetAllBundles()` позволяют пересчитать или сбросить все смещения пучков.
 
-Алгоритм строится на связке:
+---
 
-  
+## 9. Геометрия станций, стилей линий, пересадок и подписей
 
-- `getOffsetPoints(points, offsetPixels, line, pathIdx, stepPx)` — вычисляет аналитическое пересечение смещённых прямых в узлах и плавные ступеньки перестроения (`jog`) на коллинеарных участках при изменении ширины пучка.
-    
-      
-    
-- `buildSmoothPath(points, radius, lineOffset)` — строит круговые дуги SVG `A rLine rLine ...`, где радиус каждой линии в пучке пропорционально корректируется (`rLine = baseR - turnSign * effOffset`), обеспечивая идеально постоянный зазор в поворотах.
-    
-      
-    
-- `computeSmartCorridorBundles(targetLines, alignNodesFirst)` — автоматически находит общие коридоры и распределяет слоты без перехлёстов на развилках.
-    
-      
-    
+- **Стили линий**: сплошная (`solid`), пунктирная (`dashed`), штрих-пунктирная, двойная/железнодорожная с обводкой (`casing`), строящаяся, а также декоративные порталы (`appendPortalBrackets()`).
+- **Стили станций**: `circle`, `tick` (засечка), `pill` (капсула для пересадок), `square`, `diamond`, `minimal`.
+- **Геометрия станций**: `getStationVisualGeometry(st)` определяет реальную позицию маркера с учётом смещения линии в пучке (`getLinesAtStation()`).
+- **Пересадки**: автоматический и ручной расчёт соединителей между станциями (`renderTransfers()`): капсулы, соединительные линии, круговые хабы.
+- **Подписи станций**: `renderStationLabel()` поддерживает двуязычные подписи (`name` + `nameEn`), 8 направлений привязки, ручное смещение (`labelOffset`) и перенос строк.
 
-### 8.8. Стягивание к нодам корневой линии (`syncByRootLineNodes`)
-
-В `beta 6` в секцию «Параллельные пучки маршрутов» добавлен трёхшаговый инструмент притяжения к опорной (корневой) линии:
-
-  
-
-1. Пользователь выбирает **Корневую линию** (`#bundle-root-line`).
-    
-      
-    
-2. Отмечает галочками **Примыкающие линии** (`#bundle-lines-selector`).
-    
-      
-    
-3. Выбирает конкретные **Ноды корневой линии** (`STATE.selectedRootNodeIndices`, чипы в `#bundle-root-nodes-chips` или интерактивно на холсте) и задаёт радиус захвата (`#bundle-merge-radius`, по умолчанию `60px`).
-    
-      
-    
-
-При вызове `syncByRootLineNodes()`:
-
-  
-
-- Для каждой выбранной ноды корневой линии вычисляется вектор касательной и нормали `(nx, ny)`.
-    
-      
-    
-- В радиусе захвата находятся ближайшие узлы примыкающих линий. До перемещения узла анализируется положение его соседней свободной точки относительно нормали корневой линии (`projNormal = vx * nx + vy * ny`), чтобы определить, с какой стороны (сверху/слева `score < 0` или снизу/справа `score >= 0`) маршрут подходит к магистрали.
-    
-      
-    
-- Узлы примыкающих линий переносятся точно в координаты узлов корневой линии, а самим линиям автоматически назначаются целочисленные смещения `-(i + 1)` и `+(i + 1)` (глобально в `l.offset` или посегментно в `l.segmentOffsets`, если включён флаг `#bundle-shared-nodes-only`).
-    
-      
-    
-
-## 9. Геометрия станций и пропорциональные подписи
-
-### Кастомные габариты и контур засечки
-
-В `renderStations()` каждая станция поддерживает переопределение размеров через поля `#prop-station-custom-w`, `#prop-station-custom-h` и `#prop-station-border-w`:
-
-  
-
-- Для круговых и капсульных стилей размеры подставляются напрямую в атрибуты `r` / `width` / `height`.
-    
-      
-    
-- Для полигональных и path-стилей (`metro-tick`, `metro-tick-rounded`, `smooth-ladder`, `cross-tick`) примитивы оборачиваются во внутреннюю группу `<g>`, вычисляется её `getBBox()`, и применяется масштабирующая трансформация `translate(cx cy) scale(sx sy) translate(-cx -cy)` вокруг центра засечки.
-    
-      
-    
-
-### Пропорциональное позиционирование подписи (`computeLabelPlacementAroundBox`)
-
-Расчёт координат подписи вынесен в универсальную функцию `computeLabelPlacementAroundBox(...)`, которая принимает полуширину и полувысоту объекта (`halfExtX`, `halfExtY`) и отступ `labelGap`:
-
-  
-
-- При горизонтальном тексте (`sinA ≈ 0`) подпись выравнивается строго по границе `halfExtX + labelGap` / `halfExtY + labelGap`.
-    
-      
-    
-- При наклонном тексте (например, `315°`) учитывается проекция всех строк основной (`nMain`) и вторичной (`nSub`) надписей на оси `X` и `Y` (`dxTop, dxBot, dyTop, dyBot`), благодаря чему текст никогда не налезает на иконку станции или блок бейджей терминала при любом из 8 положений (`top`, `bottom`, `left`, `right`, `top-left`, `top-right`, `bottom-left`, `bottom-right`).
-    
-      
-    
+---
 
 ## 10. Терминалы: генерация, раскладка и связь с подписями
 
-1. **`computeTerminalBadgeLayout(termData, isManual)`** — единая чистая функция расчёта геометрии конечного терминала. Вычисляет центры всех бейджей (`badgeCenters`), точные границы блока (`minBx, maxBx, minBy, maxBy`), центр (`avgX, avgY`), отступы фоновой плашки (`platePad`) и рамок (`borderPad`), а также итоговые полугабариты `termHalfW`, `termHalfH` и пропорциональный зазор `labelGap = Math.max(5, Math.round(bSize * 0.65))`.
-    
-      
-    
-2. **`getStationTerminalBadgeBox(st)`** — проверяет, находится ли станция на конце линии с активным терминалом (автоматическим или ручным).
-    
-      
-    - Если выбран режим `replace-station` или `badges-only`, засечка станции скрывается (`hideVisualTick = true`), а `renderStationLabel()` получает от `getStationTerminalBadgeBox(st)` точные `termHalfW` и `termHalfH` блока бейджей.
-        
-          
-        
-    - Если выбран режим `both` («Бейджи + засечка остановки»), `renderStationLabel()` строит объединённый bounding-box засечки и терминала.
-        
-          
-        
-    - При любом изменении размера бейджей терминала (`#term-badge-size`, `#prop-term-badge-size`), стиля или ориентации синхронно вызывается `renderStations()`, чтобы подписи конечных станций мгновенно сдвигались пропорционально новому размеру бейджей.
-        
-          
-        
+- `generateAutoTerminals()` автоматически находит конечные точки всех линий и ответвлений и создаёт для них бейджи (номера/буквы маршрутов).
+- `computeTerminalBadgeLayout()` и `computeTerminalBadgesLayout()` предотвращают наложение бейджей, если несколько линий заканчиваются в одном узле.
+- `computeLabelPlacementAroundBox()` подбирает оптимальное положение подписи конечной станции относительно габаритов терминального бейджа.
 
-## 11. Система ввода
+---
 
-Обработка ввода сочетает событийную модель на `#viewport` и RAF-цикл плавной навигации `SMOOTH_NAV`[cite: 9]:
+## 11. Система ввода, навигация и мультивыделение
 
-  
+- **Плавная навигация (`SMOOTH_NAV`)**: инерционное панорамирование (СКМ, `Space + ЛКМ` или инструмент «Рука») и плавный зум к курсору колесом мыши / тачпадом.
+- **Мультивыделение**:
+  - `Shift + клик` — добавление/удаление элемента из `STATE.multiSelection` (`toggleMultiSelectionItem()`).
+  - `Shift + ЛКМ + перетаскивание` на пустом месте — рамка выделения (**Marquee**).
+  - Групповое перетаскивание (`startMultiSelectionDrag()`, `updateGroupDrag()`, `finishGroupDrag()`) синхронно перемещает станции, узлы линий, декорации, POI и подписи с единой записью в `HISTORY`.
+- **Буфер обмена**: `Ctrl+C` / `Ctrl+V` (`copySelectedItems`, `pasteClipboardItems`) и `Delete` / `Backspace` (`deleteSelectedItems`).
 
-- **Панорамирование**: ЛКМ по пустому холсту, СКМ (`button === 1`) или жест одним пальцем на тач-экране[cite: 9].
-    
-      
-    
-- **Масштабирование**: колесо мыши (с центрированием в точке курсора `zoomAroundScreenPoint`) или жест pinch-to-zoom двумя пальцами[cite: 9].
-    
-      
-    
-- **Изменение размеров подложки холста**: если загружена фоновая картинка (`substrateImageUrl`), в режиме `select` по её углам рендерятся 4 квадратные ручки (`tl`, `tr`, `bl`, `br`), позволяющие интерактивно растягивать подложку (`STATE.draggingSubstrate`).
-    
-      
-    
+---
 
-## 12. Инструменты (`tools`) и конечные автоматы
+## 12. Инструменты (`tools`), стрелки и номера на линиях (UX 2.0)
 
-Помимо базовых инструментов левой панели (`select`, `line`, `station`, `transfer`, `decor`, `paint`, `text`, `poi`), в `STATE.currentTool` поддерживаются специализированные подрежимы:
+Переключение инструментов выполняется через `setTool(toolName)`:
 
-  
+- `select` — выделение и редактирование объектов/узлов.
+- `pan` — перемещение холста.
+- `line` / `branch` — рисование основной линии или ответвления от существующего узла (с Ghost Preview).
+- `station` — расстановка станций на линиях или свободно.
+- `transfer` — создание пересадочных связей между станциями.
+- `decoration` / `text` — рисование декоративных линий, полигонов и свободного текста.
+- `tariff` — рисование полигонов тарифных зон.
+- `terrain` / `terrain-fill` — кисть и заливка местности (`applyTerrainBrush`, `floodFillTerrain`).
+- `poi` — размещение иконок POI.
 
-- `line-arrow-add` — интерактивная расстановка ручных стрелок кликом по выбранной линии (ЛКМ по стрелке разворачивает направление, ПКМ — удаляет).
-    
-      
-    
-- `line-arrow-nodes` — выбор двух вершин линии на холсте для автоматического заполнения стрелками всех сегментов между ними.
-    
-      
-    
-- `line-badge-add` — интерактивная расстановка ручных номеров маршрута кликом по линии (ЛКМ по номеру циклически меняет сторону, ПКМ — удаляет).
-    
-      
-    
-- `line-badge-nodes` — выбор двух вершин линии для размещения номеров маршрута по центрам всех участков между ними.
-    
-      
-    
-- `manual-terminal` / `terminal-manual` — размещение ручного конечного терминала кликом по карте.
-    
-      
-    
+### Стрелки и номера (бейджи) на линиях (UX 2.0)
+
+В панели выбранной линии выделены подвкладки (`switchLineFeatureSubtab()`, `syncLineArrowsAndBadgesModernUI()`):
+- **Стрелки направления** (`createArrowSvgElement()`) — размещаются вдоль сегментов с настраиваемым направлением, стилем и шагом.
+- **Интерактивные бейджи/номера** (`createBadgeShapeSVG()`, `drawInteractiveBadgeNode()`) — круглые, квадратные, ромбовидные или шестиугольные маркеры с номером линии, которые можно перетаскивать прямо вдоль траектории линии.
+
+---
 
 ## 13. Выделение, панели свойств, свободный текст и POI
 
-Все панели свойств внутри `#acc-sec-selected` управляются через `hideAllPropPanels()` и `openSelectedAccordion()`.
+Правая панель построена на динамических аккордеонах (`toggleAccordion()`, `initDynamicAccordions()`) с возможностью закрепления секций (`STATE.pinnedSections`). При выборе объекта открывается соответствующий инспектор:
 
-  
+- `selectLine` — цвет, ширина, стиль, приоритет в пучке, стрелки, бейджи, авто-расстановка станций (`autoPlaceStationsOnActiveLine()`).
+- `selectStation` — названия (основное + EN), стиль маркера, радиус, положение подписи.
+- `selectTerminal` — форма, размер, текст и позиция конечного бейджа.
+- `selectTransfer` — стиль и состав пересадочного узла.
+- `selectDecoration` — геометрия, заливка, обводка, типографика для свободного текста.
+- `selectTariffZone` — название, цвет, прозрачность, тип границы.
+- `selectTerrainLabel` — текст, угол поворота, размер.
+- `selectPoiObject` — выбор векторной иконки из встроенного каталога или поиска Iconify, размер, цвет, форма подложки.
 
-### Панель свободного текста (`#terrain-label-props-panel`)
-
-При клике на текстовую надпись (`selectTerrainLabel(id)`) открывается расширенное меню, полностью аналогичное панели свойств остановки:
-
-  
-
-- Многострочные поля `<textarea>` для основной (`#prop-tlabel-text`) и вторичной (`#prop-tlabel-subtext`) надписей с кнопкой построчного авто-перевода `🌐 Перевести` (`#btn-translate-tlabel`).
-    
-      
-    
-- Выбор положения текста относительно узла (`#prop-tlabel-labelpos`: по центру точки, сверху-справа, сверху-слева и т.д.) и режима выравнивания (`Авто (по позиции)`, `Слева`, `По центру`, `Справа`).
-    
-      
-    
-- Блок **«Настройки блока текста подписи»** с кнопкой сброса `Авто` (`#btn-reset-tlabel-typography`), раздельными полями **«Кегль осн.»** (`#prop-tlabel-size`), **«Кегль втор.»** (`#prop-tlabel-subsize`), **«Межстрочн.»** (`#prop-tlabel-lineheight`), разрядкой букв, цветами и собственной обводкой.
-    
-      
-    
-- Блок **«Иконки маршрутов у подписи»** (`#prop-tlabel-show-badges`), позволяющий прикрепить цветные бейджи любых линий к произвольной надписи на карте.
-    
-      
-    
-- Кнопки дублирования, копирования текста и копирования/вставки визуального стиля (`STATE.copiedTextLabelStyle`).
-    
-      
-    
-
-### Панель объектов и иконок (`#poi-props-panel`)
-
-При выборе объекта (`selectPoiObject(poiId)`) доступны 4 режима `poiType`:
-
-  
-
-1. `material` — векторная SVG-иконка из онлайн-библиотеки (25 000+ значков) с настраиваемой формой бейджа (`circle`, `square`, `rect`, `triangle`), цветом самой иконки, цветом подложки и авто-контрастом обводки.
-    
-      
-    
-2. `image` — загрузка собственной картинки с диска (`PNG`, `SVG`, `WEBP`, `JPG`, `ICO` в формате DataURL).
-    
-      
-    
-3. `emoji` — произвольный символ или эмодзи.
-    
-      
-    
-4. `pin` — векторный круглый пин-значок с текстом внутри.
-    
-      
-    
+---
 
 ## 14. Контекстное меню
 
-Вызывается по ПКМ на `#viewport` (кроме режима `isReadOnly`):
+Элемент `#ctx-menu` вызывается по ПКМ на холсте или объекте. Содержимое динамически адаптируется под тип цели:
+- для узла линии — добавить станцию, начать ответвление, удалить узел;
+- для станции — переименовать, создать пересадку, удалить;
+- для пустого места — вставить из буфера, сбросить зум, добавить текст/POI.
 
-  
+---
 
-- Перехватчик в фазе `capture` сначала проверяет клик ПКМ по ручной стрелке (`[data-mur-manual-arrow]`) или ручному номеру (`[data-mur-manual-badge]`) для их мгновенного удаления.
-    
-      
-    
-- Для станций, линий, пересадок и декораций открывается `#ctx-menu` с быстрыми действиями (редактирование, авто-остановки на линии, смена цвета, очистка всех ручных стрелок/номеров линии, дублирование, удаление).
-    
-      
-    
-- При ПКМ по пустому месту холста предлагается создать остановку в точке клика, добавить объект, текст или сбросить камеру.
-    
-      
-    
+## 15. Экспорт (SVG, Растр, PDF, PdfCraft, VectorCraft, FigCraft, PhotoCraft .ora)
 
-## 15. Экспорт (SVG, Растр, PdfCraft, VectorCraft, FigCraft, PhotoCraft .ora)
+Конвейер экспорта опирается на `getExportFraming()` (границы всех объектов или активная рамка `STATE.canvasFrame`) и `ensureAllProjectIconsLoaded()` (подгрузка всех внешних SVG-иконок перед сборкой):
 
-Перед запуском любого экспорта вызывается `await ensureAllProjectIconsLoaded()`, чтобы гарантировать наличие всех `<symbol id="mi-...">` в `#svg-defs`.
-
-  
-
-### 15.1. Подготовка клона (`prepareExportClone`)
-
-1. Клонирует `#canvas-svg`, выставляет `viewBox` и размеры согласно выбранному кадру (`screen`, `frame` — точно по рамке холста, `16:9`, `4:3`, `1:1`, `21:9`, `custom`) и множителю качества (`1x`..`16x`).
-    
-      
-    
-2. Проставляет всем главным группам `#world-layer` атрибуты `data-name`, `inkscape:groupmode="layer"` и `inkscape:label` для распознавания слоёв во внешних редакторах.
-    
-      
-    
-3. **Разворачивает все `<use href="#mi-...">` в прямые вложенные `<svg>`** с явно прописанным `fill` на каждом примитиве (`path, circle, rect, polygon`), чтобы значки POI гарантированно рендерились в `Canvas` и открывались в любых векторных пакетах без потери иконок.
-    
-      
-    
-4. Применяет `fill="none"` строго к `path.map-line-path`, не затрагивая заливку векторных иконок.
-    
-      
-    
-
-### 15.2. Поддерживаемые форматы экспорта
-
-|**Формат в UI**|**Функция**|**Описание**|
+| Формат | Функция | Особенности |
 |---|---|---|
-|**PNG / WEBP / JPG**|`exportCleanRaster(fmt)`|Встраивает шрифты Google Fonts в Base64 (`getEmbeddedFontCss()`), рендерит SVG через `Image` на `HTMLCanvasElement` с учётом прозрачности холста `canvasOpacity` и сохраняет растр.|
-|**SVG**|`exportSvg()`|Сохраняет чистый векторный файл `.svg` с размеченными слоями.|
-|**PDF**|`exportPdfOrCraft('pdf')`|Формирует однослойный PDF-документ с изображением схемы.|
-|**PdfCraft (`.pdf` + проект)**|`exportLayeredPdfCraft(true)`|Генерирует **PDF 1.5** (`buildLayeredPdfWithAlpha`) с 11 независимыми прозрачными слоями **Optional Content Groups (`/OCGs`)**, раздельными RGB-потоками и масками прозрачности `/SMask` (сжатие `FlateDecode` через `CompressionStream` / `pako`), а также вшивает JSON проекта в объект `/EmbeddedFile` (`90 0 obj`).|
-|**VectorCraft (`.svg` слои)**|`exportPdfOrCraft('vectorcraft')`|Убирает растровый фильтр `#smooth-metaball` (`makeExportCloneEditableForVector`), оставляя клетки местности чистыми векторными `<rect>`, и встраивает снимок `STATE` в тег `<metadata>`.|
-|**FigCraft (`.svg` слои)**|`exportPdfOrCraft('figcraft')`|Очищает SVG от нестандартных фильтров (`[filter]`) для безошибочного импорта по слоям в Figma.|
-|**PhotoCraft (`.ora` со слоями)**|`exportOpenRaster()`|Рендерит каждый из 11 слоёв схемы в отдельный прозрачный PNG (`data/layer00.png`..`layer10.png`), формирует `stack.xml`, `Thumbnails/thumbnail.png` и упаковывает через `JSZip` в стандартный файл **OpenRaster (`.ora`)** для GIMP / Krita / PhotoCraft.|
+| **SVG** | `exportSvg()` | Чистый самодостаточный SVG с встроенными шрифтами (`getEmbeddedFontCss()`). |
+| **VectorCraft / FigCraft** | `buildCleanExportSvg()` | SVG с сохранением иерархии именованных групп `<g>` для корректного импорта слоёв в Inkscape и Figma. |
+| **PNG / WebP (Растр)** | `exportCleanRaster()` | Рендер SVG через `Image` $\rightarrow$ `<canvas>` с настраиваемым масштабом (`scale` 1x–4x) и прозрачным или цветным фоном. |
+| **PDF (базовый)** | `exportPdf()` | Печать / экспорт векторного документа. |
+| **PdfCraft (Послойный PDF)** | `exportLayeredPdfCraft()` / `buildLayeredPdfWithAlpha()` | Генерация многослойного PDF с поддержкой OCG-слоёв (Optional Content Groups), прозрачности (ExtGState) и zlib-сжатия через `pako`. |
+| **PhotoCraft (.ora)** | `exportOpenRaster()` | Сборка архива OpenRaster (`.ora`) через `JSZip` с раздельными растровыми PNG-слоями и `stack.xml` для Krita / GIMP. |
+
+---
 
 ## 16. Share / Read-Only
 
-Поддерживаются два режима публикации схемы по кнопке `🔗 Поделиться` (`generateShareLink`):
+- **Онлайн-ссылка (`copyOnlineShareLink()` / `generateShareLink()`)** — сжимает состояние схемы и кодирует его в URL-хэш `#data=...`.
+- **Автономный HTML (`downloadStandaloneShare()`)** — встраивает текущий `STATE` в копию `MURScheme.html` с флагом `isReadOnly = true` и скачивает готовый файл `MURScheme_view.html`.
+- **Инициализация (`checkReadOnlyUrl()`)** — при открытии ссылки с `#data=...` или встроенного JSON активирует `body.read-only-mode`, оставляя пользователю только панорамирование, зум и просмотр легенды.
 
-  
-
-1. **Автономный HTML-файл (`downloadStandaloneShare`)** — создаёт клон страницы `MURScheme_view.html`, очищает динамические слои и встраивает сериализованный `STATE` в `window.__MURSCHEME_PRELOADED__`. Файл открывается офлайн в любом браузере сразу в режиме `read-only-mode`.
-    
-      
-    
-2. **Онлайн-ссылка (`copyOnlineShareLink`)** — кодирует `STATE` в Base64 и записывает в хэш `#data=...`, который автоматически распознаётся функцией `checkReadOnlyUrl()` при открытии страницы.
-    
-      
-    
+---
 
 ## 17. I18N — двунаправленная локализация и авто-наблюдатель
 
-В `beta 6` система интернационализации (`МОДУЛЬ 0: I18N`) переработана для 100%-го покрытия как статического HTML, так и динамически создаваемых элементов:
+Модуль `I18N` поддерживает мгновенное переключение между русским (`ru`) и английским (`en`), а также загрузку пользовательских `.json`-словарей:
 
-  
+- `I18N.t(key, ...args)` — перевод строк и шаблонов из `I18N.patterns`.
+- `_reverseLookup` — обратный индекс для перевода динамических текстов, уже вставленных в DOM.
+- `applyToDOM()` — обход элементов с `data-i18n`, `title`, `placeholder`.
+- `MutationObserver` — автоматический перевод вновь создаваемых элементов интерфейса.
+- Встроенный переводчик карты (`translateText()`, `autoTranslateAllMap()`) — транслитерация и перевод названий станций на английский.
 
-1. **Двунаправленный перевод (`RU ↔ EN`)**:
-    
-      
-    - Метод `_buildReverseLookup()` автоматически строит обратный словарь `EN → RU` из `I18N.locales.en`.
-        
-          
-        
-    - Массив регулярных шаблонов `I18N.patterns` переводит составные динамические строки в обе стороны (`Клетка: 0, 0` ↔ `Cell: 0, 0`, `Уч. 1→2` ↔ `Seg. 1→2`, `Стрелка #1 (уч. 2)` ↔ `Arrow #1 (seg. 2)`, `Подветка #1 (4 т.)` ↔ `Branch #1 (4 pts.)`, `5 ост.` ↔ `5 stops` и т.д.).
-        
-          
-        
-    - При обходе текстовых узлов в `applyToDOM()` каждый узел сохраняет исходный русский ключ в `node._origRu`, что позволяет многократно переключать язык туда и обратно без потери текста.
-        
-          
-        
-2. **Автоматический `MutationObserver` и перехват диалогов (`initAutoObserver`)**:
-    
-      
-    - Наблюдатель отслеживает добавление любых новых DOM-узлов в панели управления и контекстном меню (исключая `#canvas-svg`) и мгновенно переводит их на активный язык.
-        
-          
-        
-    - Стандартные вызовы `window.alert`, `window.confirm` и `window.prompt` обёрнуты через `I18N.t()`.
-        
-          
-        
-3. **Загрузка пользовательского `.json` перевода внутри выбора языка**:
-    
-      
-    - Отдельная кнопка загрузки локали убрана из шапки: пункт `📂 Загрузить перевод (.json)...` (`value="__load_json__"`) встроен прямо внутрь `<select id="ui-lang-select">`.
-        
-          
-        
-    - При выборе этого пункта селектор возвращает визуальное значение на текущий язык и открывает диалог `#file-input-locale`. После чтения файла метод `I18N.registerLocale(code, dict, label)` автоматически добавляет новую опцию в `<select>` перед пунктом загрузки и активирует выбранный язык.
-        
-          
-        
+---
 
 ## 18. DBG — консоль отладки
 
-- Выдвижная панель `#debug-console-drawer` логирует все действия пользователя (`[UI] click/input/change`), изменения состояния и ошибки выполнения.
-    
-      
-    
-- Метод `DBG.translateLogText(rawMsg)` и `DBG.refreshLogsI18N()` переводят даже уже записанные строки логов при переключении языка интерфейса.
-    
-      
-    
-- Встроенные инструменты самодиагностики: `runDiagnosticsTest()` (проверка наличия ключевых DOM ID), `dumpStateToLog()`, `runRenderTest()`, `triggerTestError()`.
-    
-      
-    
+Выдвижная панель `#debug-console-drawer` предоставляет инструменты для разработчиков:
+- перехват `window.onerror` и подсчёт ошибок;
+- логирование с уровнями (`info`, `warn`, `error`) и авто-переводом сообщений;
+- `runDiagnosticsTest()` — проверка целостности DOM-элементов и слоёв SVG;
+- `dumpStateToLog()` — выгрузка текущего `STATE` в консоль;
+- `runRenderTest()` — замер времени полного цикла `refreshCanvas()`.
+
+---
 
 ## 19. Публичный API `MURSchemeAPI` и библиотека иконок
 
-### 19.1. `window.MURSchemeAPI`
+### `window.MURSchemeAPI`
 
-Публичный интерфейс для внешних скриптов и интеграций (`loadJSON`, `exportJSON`, `exportSVGString`, `clear`, `addLine`, `addStation`, `onChange`)[cite: 9].
+Предоставляет программный доступ к редактору из консоли браузера или пользовательских скриптов:
+- чтение и модификация `STATE`;
+- программное добавление линий, станций, POI и пользовательских SVG-слоёв (`STATE.customLayers`);
+- вызов `refreshCanvas()`, `pushHistory()`, экспортных функций и управления камерой.
 
-  
+### Библиотека иконок (Material Icons / Iconify)
 
-### 19.2. Онлайн-библиотека 25 000+ SVG-иконок (Iconify API)
+- `COMMON_MATERIAL_ICONS` — встроенный набор часто используемых транспортных и городских иконок (доступны офлайн).
+- `ICON_SEARCH_SYNONYMS` — словарь синонимов (RU/EN) для удобного поиска.
+- `searchMaterialIconsApi(query)` и `ensureIconLoaded(name)` — асинхронный поиск и кеширование векторных SVG-путей через Iconify API.
+- `refreshPoiMaterialPickerUI()` — обновление галереи выбора иконок в панели POI.
 
-Модуль иконок POI в конце файла работает по гибридной схеме:
-
-  
-
-- **Стартовый каталог (`COMMON_MATERIAL_ICONS`)**: более 120 профильных транспортных, городских, туристических и инфраструктурных значков.
-    
-      
-    
-- **Словарь синонимов (`ICON_SEARCH_SYNONYMS`)**: переводит популярные русские и английские запросы (`авто`, `auto`, `машина`, `вокзал`, `метро`, `трамвай`, `тц`, `больница`, `мост`, `порт` и др.) в точные поисковые термины.
-    
-      
-    
-- **Поиск в реальном времени (`searchMaterialIconsApi`)**: обращается к `https://api.iconify.design/search?query=...&prefixes=ic,material-symbols,mdi&limit=60`, возвращая до 60 релевантных векторных значков на любой запрос.
-    
-      
-    
-- **Многоуровневая загрузка и кэширование (`ensureIconLoaded`)**:
-    
-      
-    1. Проверяет наличие `<symbol id="mi-...">` в `#svg-defs` или вшитых данных `tlab.iconSvgData` внутри самого объекта POI (из загруженного `.json`).
-        
-          
-        
-    2. Проверяет кэш `localStorage` (`murscheme_icon_cache_v2`).
-        
-          
-        
-    3. Загружает чистый SVG через каскад `api.iconify.design` (`ic/baseline-*`, `material-symbols/*`, `mdi/*`) → `cdn.jsdelivr.net` → `fonts.gstatic.com`, очищает от пустых рамок `24x24` (`parseAndCleanSvgText`), сохраняет в `iconCache` и записывает в `activePoi.iconSvgData`, чтобы проект оставался полностью автономным при передаче `.json` на другой компьютер.
-        
-          
-        
+---
 
 ## 20. Рецепты расширения
 
-- **Добавление нового стиля бейджей терминала или номеров на линии**: добавьте `<option>` в `#prop-line-badges-style` / `#term-style-select` / `#prop-term-style` и соответствующую ветку отрисовки в `renderLines()` и `renderTerminals()`.
-    
-      
-    
-- **Добавление нового слоя в экспорт**: при добавлении новой группы `<g>` в `#world-layer` зарегистрируйте её ID и читаемое имя в массиве `layerDefs` внутри `prepareExportClone()`, `exportOpenRaster()` и `exportLayeredPdfCraft()`.
-    
-      
-    
-- **Добавление новых строк интерфейса**: достаточно написать текст на русском языке в HTML или передать в `t('Текст')` и добавить английскую пару `'Текст': 'Text'` в `I18N.locales.en`.
-    
-      
-    
+1. **Добавление нового типа объекта**:
+   - Добавить массив в `STATE` и включить его в `createStateSnapshot()`.
+   - Создать группу `<g id="layer-my-type">` в `#world-layer`.
+   - Написать `renderMyType()` и вызвать её в `refreshCanvas()`.
+   - Добавить инструмент в `setTool()`, обработчики в `setupEventListeners()` и панель свойств `selectMyType()`.
+2. **Добавление нового стиля линии или станции**:
+   - Расширить `<select>` в правой панели свойств.
+   - Добавить ветку рендера в `renderLines()` или `renderStations()`.
+3. **Пользовательский слой через API**:
+   - Зарегистрировать callback в `STATE.customLayers['myLayer']` и вызвать `refreshCanvas()`.
+
+---
 
 ## 21. Производительность и LOD
 
-- Для интерактивных операций (перетаскивание станции, вершины или ползунков) вызываются точечные функции (`renderLines()`, `renderStations()`, `renderTerminals()`, `renderTerrainLabels()`), а полный `refreshCanvas()` используется при смене масштаба, загрузке проекта, отмене/повторе действий и глобальных операциях.
-    
-      
-    
-- Наблюдатель `I18N._observer` принудительно игнорирует мутации внутри `#canvas-svg` (`!n.closest('#canvas-svg')`), поэтому перерисовка тысяч SVG-узлов на холсте не создаёт накладных расходов в системе локализации.
-    
-      
-    
+- При панорамировании и зуме перерендер SVG **не выполняется** — обновляется только CSS/SVG-атрибут `transform` на `#world-layer`.
+- Во время перетаскивания узлов перерисовываются преимущественно затронутые слои, а тяжёлые операции (запись в `HISTORY`, полный пересчёт легенды) выполняются по `pointerup`.
+- Уровень детализации `STATE.lodLevel` скрывает избыточные элементы на малых масштабах.
+
+---
 
 ## 22. Известные особенности и подводные камни
 
-1. **Синхронизация `renderTerminals()` и `renderStations()`**: поскольку в режимах `replace-station` и `badges-only` подпись конечной станции отступает от реальных габаритов бейджей терминала (`getStationTerminalBadgeBox`), в конце `renderTerminals()` стоит защищённый флагом `window._inRenderStationsSync` вызов `renderStations()`.
-    
-      
-    
-2. **Инлайнинг `<use>` при экспорте**: браузерный `Canvas.drawImage(svgImg)` и внешние векторные редакторы часто не рендерят `<use href="#mi-...">`, ссылающиеся на `<symbol>` с внешним `fill`. Поэтому `prepareExportClone()` всегда заменяет `<use>` на самодостаточные `<svg>` со скопированным `innerHTML` символа.
-    
-      
-    
-3. **Приоритет пользовательского цвета у свободного текста**: флаги `tlab.customColorMain` и `tlab.customColorSub` выставляются в `true` при ручном выборе цвета в `#prop-tlabel-color` / `#prop-tlabel-subcolor` и сбрасываются в `false` по кнопке `Авто` (`#btn-reset-tlabel-typography`), чтобы глобальный авто-контраст не перезаписывал цвета подписей рек, лесов и районов.
-    
-      
-    
-4. **Клонирование узлов в `bindTerrainLabelPropsEvents()`**: функция инициализирует слушатели панели текста один раз (`window._tlabelEventsBound = true`) и очищает возможные старые дублирующиеся обработчики через `cloneNode(true)`.
-    
-      
-    
+- **Офлайн-ограничения**: без интернета недоступны `JSZip` (`.ora`), `pako` (сжатый `PdfCraft`) и внешний поиск Iconify (встроенные иконки из `COMMON_MATERIAL_ICONS` продолжают работать).
+- **Снимки `HISTORY`**: хранят глубокие JSON-копии; на очень больших схемах с плотной сеткой `terrain.cells` размер стека может расти.
+- **Экспорт шрифтов**: для точного совпадения метрик текста в SVG/PDF желательно наличие используемого шрифта в системе или его встраивание через `getEmbeddedFontCss()`.
+
+---
 
 ## 23. Справочник DOM-идентификаторов
 
-### Верхняя панель (`<header>`)
+| ID | Назначение |
+|---|---|
+| `#viewport` | Контейнер рабочей области |
+| `#canvas-svg` | Основной SVG-холст |
+| `#world-layer` | Корневая трансформируемая группа мира |
+| `#layer-substrate`, `#layer-grid`, `#layer-terrain`, `#layer-tariff-zones`, `#layer-decorations`, `#layer-terrain-labels`, `#layer-lines`, `#layer-transfers`, `#layer-stations`, `#layer-terminals`, `#layer-poi`, `#layer-handles`, `#layer-temp`, `#layer-legend`, `#layer-map-info`, `#layer-canvas-frame` | Слои рендеринга SVG |
+| `#ctx-menu` | Контекстное меню |
+| `#debug-console-drawer` | Выдвижная консоль отладки |
+| `#acc-sec-selected` | Аккордеон свойств выделенного объекта |
 
-- Управление историей и сеткой: `btn-undo`, `btn-redo`, `grid-step-input`, `angle-snap-select`, `line-draw-mode-select`, `btn-clear-all`.
-    
-      
-    
-- Проект: `project-menu-container`, `btn-project-menu-toggle`, `project-dropdown-panel`, `project-filename-input`, `btn-save-project`, `btn-load-project`, `file-input-project`.
-    
-      
-    
-- Экспорт и шаринг: `export-menu-container`, `btn-export-menu-toggle`, `btn-share-link`, `export-dropdown-panel`, `export-filename-input`, `export-aspect-select`, `export-scale-select`, `export-format-select`, `btn-do-export`.
-    
-      
-    
-- Локализация: `ui-lang-select` (включая `<option value="__load_json__">`), `file-input-locale`.
-    
-      
-    
-
-### Свойства свободного текста (`#terrain-label-props-panel`)
-
-- Текст и перевод: `prop-tlabel-text`, `prop-tlabel-subtext`, `btn-translate-tlabel`, `prop-tlabel-labelpos`.
-    
-      
-    
-- Типографика и цвета: `btn-reset-tlabel-typography`, `prop-tlabel-size`, `prop-tlabel-subsize`, `prop-tlabel-lineheight`, `prop-tlabel-spacing`, `prop-tlabel-color`, `prop-tlabel-subcolor`, `prop-tlabel-outline`, `prop-tlabel-outline-color`, `prop-tlabel-bold`, `prop-tlabel-italic`, `prop-tlabel-anchor`, `prop-tlabel-baseline`, `prop-tlabel-font`, `prop-tlabel-angle-num`, `prop-tlabel-angle-input`, `prop-tlabel-angle-val`.
-    
-      
-    
-- Иконки маршрутов у текста: `prop-tlabel-show-badges`, `box-tlabel-badges-opts`, `prop-tlabel-badge-shape`, `prop-tlabel-badge-pos`, `prop-tlabel-badge-size`, `tlabel-lines-checkboxes`.
-    
-      
-    
-- Координаты и действия: `prop-tlabel-x`, `prop-tlabel-y`, `btn-tlabel-duplicate`, `btn-tlabel-copy`, `btn-delete-tlabel`, `btn-tlabel-copy-style`, `btn-tlabel-paste-style`.
-    
-      
-    
-
-### Свойства объектов POI (`#poi-props-panel`)
-
-- Координаты и тип: `prop-poi-x`, `prop-poi-y`, `prop-poi-type`, `box-poi-image`, `prop-poi-preview`, `btn-poi-upload-trigger`, `prop-poi-image-file`.
-    
-      
-    
-- Поиск и библиотека SVG: `box-poi-emoji`, `poi-api-search`, `btn-fetch-material-icon`, `material-icons-picker-grid`, `prop-poi-symbol`.
-    
-      
-    
-- Форма и цвета бейджа: `prop-poi-shape`, `prop-poi-auto-contrast`, `prop-poi-color`, `prop-poi-bg-plate`, `prop-poi-bg-color`[cite: 7].
-    
-      
-    
-- Внутренняя и внешняя подписи: `prop-poi-show-inner`, `row-poi-inner`, `prop-poi-inner-text`, `prop-poi-inner-size`, `prop-poi-inner-color`, `prop-poi-size`, `prop-poi-opacity`, `prop-poi-angle-input`, `prop-poi-label`, `prop-poi-sublabel`, `btn-translate-poi`, `prop-poi-label-pos`, `prop-poi-label-size`, `prop-poi-sublabel-size`, `prop-poi-label-color`, `prop-poi-sublabel-color`, `prop-poi-label-bold`, `prop-poi-label-italic`, `prop-poi-label-lineheight`, `btn-duplicate-poi`, `btn-delete-poi`[cite: 7].
-    
-      
-    
-
-### Пучки и стягивание к корневой линии (`#acc-sec-bundles`)
-
-- `bundle-sort-select`, `bundle-gap-input`, `bundle-no-gap`, `bundle-shared-nodes-only`, `btn-auto-bundle`, `btn-bundle-selected-manual`, `btn-sync-common-nodes`, `btn-sync-corridor-points`, `btn-reset-bundles`, `bundle-sync-density`, `bundle-root-line`, `bundle-lines-selector`, `btn-root-nodes-pick-canvas`, `btn-root-nodes-select-all`, `bundle-root-nodes-chips`, `bundle-merge-radius`, `btn-sync-by-root-line`[cite: 7].
-    
-      
-    
+---
 
 ## 24. Справочник клавиш и жестов
 
-| **Клавиша / жест**                 | **Действие**                                                              |
-| ---------------------------------- | ------------------------------------------------------------------------- |
-| `V`                                | Инструмент «Выбор и перемещение»                                          |
-| `L`                                | Инструмент «Трассировка линии»                                            |
-| `S`                                | Инструмент «Поставить остановку»                                          |
-| `X`                                | Инструмент «Создать пересадку»                                            |
-| `D`                                | Инструмент «Декоративный путь»                                            |
-| `B`                                | Инструмент «Окрасить местность»                                           |
-| `T`                                | Инструмент «Написать текст»[cite: 7, 9]                                   |
-| `I`                                | Инструмент «Добавить объект (POI)»[cite: 7, 9]                            |
-| `Ctrl+Z` / `Cmd+Z`                 | Отменить действие (Undo)[cite: 7, 9]                                      |
-| `Ctrl+Y` / `Ctrl+Shift+Z`          | Повторить действие (Redo)[cite: 7, 9]                                     |
-| `Enter`                            | Завершить текущую трассировку линии / декоративного пути[cite: 7, 9]      |
-| `Esc`                              | Сбросить незавершённую трассировку (`tempPoints`)[cite: 9]                |
-| `Shift + ЛКМ` по объекту           | Добавить/убрать объект из мультивыделения и перетащить группу[cite: 7, 9] |
-| `Ctrl + ЛКМ` по линии / узлу       | Перетащить всю линию целиком вместе с её станциями[cite: 7, 9]            |
-| `ЛКМ` по стрелке / номеру на линии | Развернуть стрелку / сменить сторону номера маршрута[cite: 7, 9]          |
-| `ПКМ` по стрелке / номеру / узлу   | Удалить ручную стрелку, ручной номер или узел линии/зоны[cite: 7, 9]      |
-| `ПКМ` по объекту или холсту        | Открыть контекстное меню быстрых действий[cite: 7, 9]                     |
-Приятного использования.
+| Клавиша / Жест | Действие |
+|---|---|
+| `Колесо мыши` / `Pinch` | Масштабирование к курсору |
+| `СКМ` / `Space + ЛКМ` | Панорамирование холста |
+| `Shift + клик` | Добавить/убрать объект из мультивыделения |
+| `Shift + ЛКМ + тащить` | Рамка выделения (Marquee) |
+| `Ctrl + Z` / `Ctrl + Y` (`Ctrl + Shift + Z`) | Отменить / Повторить |
+| `Ctrl + C` / `Ctrl + V` | Копировать / Вставить выделенное |
+| `Delete` / `Backspace` | Удалить выделенные объекты |
+| `Enter` / `Esc` | Завершить рисование текущей линии / отменить действие |
+| `ПКМ` | Открыть контекстное меню |
