@@ -60,6 +60,7 @@ import {
   snapRoadPointToNetwork,
   type RoadSnappedBuildingRect,
 } from '../utils/geometry';
+import { alignGroundElevationOffset } from '../utils/viewModeFormat';
 import {
   sortBuildingRenderSlices,
   type BuildingRenderSlicePlan,
@@ -1040,6 +1041,7 @@ export const MapCanvas3D: React.FC<MapCanvas3DProps> = ({
   // Helper to get projected screen coordinates of interactive handles for currently selected object
   const getSelectedHandles = (width: number, height: number) => {
     const st = stateRef.current;
+    if (!st.isEditorMode) return null;
     const cam = liveCameraRef.current;
     const is3D = st.layers.buildings3D && cam.pitch > 3;
     const useElevY = st.layers.elevation3D && is3D;
@@ -2070,12 +2072,16 @@ export const MapCanvas3D: React.FC<MapCanvas3DProps> = ({
         const maxX = width + pad;
         const maxY = height + pad;
         let hasSegment = false;
-        let prevEOff = useElevY ? Math.max(-22, Math.min(82, pts3D[0].y - SERVER_GROUND_Y)) : 0;
+        let prevEOff = useElevY
+          ? alignGroundElevationOffset(pts3D[0].y, SERVER_GROUND_Y, -22, 82)
+          : 0;
         let prevP = proj(pts3D[0].x, pts3D[0].z, prevEOff);
         let lastX = NaN;
         let lastY = NaN;
         for (let j = 1; j < pts3D.length; j++) {
-          const eOff = useElevY ? Math.max(-22, Math.min(82, pts3D[j].y - SERVER_GROUND_Y)) : 0;
+          const eOff = useElevY
+            ? alignGroundElevationOffset(pts3D[j].y, SERVER_GROUND_Y, -22, 82)
+            : 0;
           const p = proj(pts3D[j].x, pts3D[j].z, eOff);
           const clipped = clipScreenSegmentToBox(
             prevP.sx,
@@ -2488,8 +2494,10 @@ export const MapCanvas3D: React.FC<MapCanvas3DProps> = ({
             ? lod.opacity.streetLabels
             : lod.opacity.minorStreetLabels;
           if (labelAlpha <= 0.02) continue;
-          if (street.isAutoSynthesized && cam.zoom < 0.48) continue;
-          const elevOffset = useElevY ? Math.max(-10, item.elevY - SERVER_GROUND_Y) : 0;
+          if (street.isAutoSynthesized && cam.zoom < 0.22) continue;
+          const elevOffset = useElevY
+            ? alignGroundElevationOffset(item.elevY, SERVER_GROUND_Y, -10, 82)
+            : 0;
           const a = proj(street.points[item.midIdx].x, street.points[item.midIdx].z, elevOffset);
           const b = proj(
             street.points[item.midIdx + 1].x,
@@ -2497,7 +2505,7 @@ export const MapCanvas3D: React.FC<MapCanvas3DProps> = ({
             elevOffset
           );
           const segPx = Math.hypot(b.sx - a.sx, b.sy - a.sy);
-          if (segPx < 60) continue;
+          if (segPx < 34) continue;
 
           const mx = (a.sx + b.sx) * 0.5;
           const my = (a.sy + b.sy) * 0.5;
@@ -2541,14 +2549,16 @@ export const MapCanvas3D: React.FC<MapCanvas3DProps> = ({
           if (pts3D.length < 2) return false;
           let hasSegment = false;
           const firstElev =
-            !forceGround && useElevY ? Math.max(-22, Math.min(82, pts3D[0].y - SERVER_GROUND_Y)) : 0;
+            !forceGround && useElevY
+              ? alignGroundElevationOffset(pts3D[0].y, SERVER_GROUND_Y, -22, 82)
+              : 0;
           let prevP = proj(pts3D[0].x, pts3D[0].z, firstElev);
           let lastX = NaN;
           let lastY = NaN;
           for (let i = 1; i < pts3D.length; i++) {
             const elev =
               !forceGround && useElevY
-                ? Math.max(-22, Math.min(82, pts3D[i].y - SERVER_GROUND_Y))
+                ? alignGroundElevationOffset(pts3D[i].y, SERVER_GROUND_Y, -22, 82)
                 : 0;
             const p = proj(pts3D[i].x, pts3D[i].z, elev);
             const clipped = clipScreenSegmentToBox(
@@ -2993,7 +3003,9 @@ export const MapCanvas3D: React.FC<MapCanvas3DProps> = ({
           isSelected || isMultiSelected
         );
         const rawBaseY = wing.baseY ?? b.baseY ?? SERVER_GROUND_Y;
-        const baseElev = useElevY ? Math.max(-18, rawBaseY - SERVER_GROUND_Y) : 0;
+        const baseElev = useElevY
+          ? alignGroundElevationOffset(rawBaseY, SERVER_GROUND_Y, -18, 82)
+          : 0;
         const wingExtrude =
           extrudeBuildings && (isSelected || isMultiSelected || item.maxSpan * cam.zoom >= 2.2);
         const effExtrude = extrudeFactor * bldgAnim;
@@ -4708,10 +4720,10 @@ export const MapCanvas3D: React.FC<MapCanvas3DProps> = ({
           const sl = deferredStreetLabels[i];
           const fontStr =
             sl.roadClass === 'highway'
-              ? '700 11px Manrope, sans-serif'
+              ? '700 12px Manrope, sans-serif'
               : sl.isMajor
-              ? '600 10.5px Manrope, sans-serif'
-              : '500 10px Manrope, sans-serif';
+              ? '700 11.5px Manrope, sans-serif'
+              : '600 10.5px Manrope, sans-serif';
           ctx.font = fontStr;
           const tw = ctx.measureText(sl.name).width;
           const halfW = Math.abs(Math.cos(sl.angle)) * (tw * 0.5 + 4) + Math.abs(Math.sin(sl.angle)) * 8;
@@ -4720,9 +4732,9 @@ export const MapCanvas3D: React.FC<MapCanvas3DProps> = ({
             continue;
           }
           const anim = elementAnimator.getProgress(sl.key, now);
-          const finalAlpha = sl.alpha * anim;
+          const finalAlpha = Math.max(0.18, sl.alpha) * anim;
           placedDrawOps.push({
-            priorityTier: sl.isMajor ? 32 : 28,
+            priorityTier: sl.isMajor ? 42 : 34,
             draw: () => {
               ctx.save();
               if (finalAlpha < 0.995) ctx.globalAlpha = finalAlpha;
@@ -4731,10 +4743,17 @@ export const MapCanvas3D: React.FC<MapCanvas3DProps> = ({
               ctx.font = fontStr;
               ctx.textAlign = 'center';
               ctx.textBaseline = 'middle';
-              ctx.lineWidth = 3;
-              ctx.strokeStyle = isDark ? 'rgba(20,22,28,0.9)' : 'rgba(255,255,255,0.92)';
+              ctx.lineJoin = 'round';
+              ctx.lineWidth = isDark ? 4.4 : 4;
+              ctx.strokeStyle = isDark ? 'rgba(13, 16, 23, 0.96)' : 'rgba(255, 255, 255, 0.96)';
               ctx.strokeText(sl.name, 0, 0);
-              ctx.fillStyle = isDark ? '#E2E8F0' : '#4A463B';
+              ctx.fillStyle = isDark
+                ? sl.isMajor
+                  ? '#F8FAFC'
+                  : '#E2E8F0'
+                : sl.isMajor
+                ? '#1E293B'
+                : '#334155';
               ctx.fillText(sl.name, 0, 0);
               ctx.restore();
             },
@@ -4934,6 +4953,123 @@ export const MapCanvas3D: React.FC<MapCanvas3DProps> = ({
       if (st.pointA) drawPin(st.pointA, 'А', '#FC3F1D');
       if (st.pointB) drawPin(st.pointB, 'Б', '#2563EB');
 
+      // 10b. Graphic Public Transit Route Badges along the active built route
+      if (st.activeRoute) {
+        const drawRouteLegBadge = (
+          sx: number,
+          sy: number,
+          kind: TransportKind,
+          labelText: string,
+          color: string
+        ) => {
+          const isMetro = kind === 'metro';
+          const symbol =
+            kind === 'metro'
+              ? 'М'
+              : kind === 'tram'
+              ? 'Тм'
+              : kind === 'trolleybus'
+              ? 'Тб'
+              : kind === 'bus'
+              ? 'А'
+              : kind === 'rail'
+              ? 'ЖД'
+              : kind === 'boat'
+              ? 'К'
+              : kind === 'cable'
+              ? 'КД'
+              : '✈';
+          const badgeNum = labelText || symbol;
+          ctx.save();
+          ctx.font = '800 10.5px Manrope, sans-serif';
+          const numW = ctx.measureText(badgeNum).width;
+          const iconW = isMetro ? 18 : 16;
+          const padX = 6;
+          const pillW = Math.max(40, iconW + numW + padX * 2 + 2);
+          const pillH = 22;
+          const bx = sx - pillW * 0.5;
+          const by = sy - pillH * 0.5;
+
+          ctx.shadowColor = 'rgba(0,0,0,0.38)';
+          ctx.shadowBlur = 8;
+          ctx.shadowOffsetY = 2;
+
+          ctx.beginPath();
+          ctx.roundRect(bx, by, pillW, pillH, 11);
+          ctx.fillStyle = color || '#FC3F1D';
+          ctx.fill();
+          ctx.shadowColor = 'transparent';
+          ctx.lineWidth = 2;
+          ctx.strokeStyle = '#FFFFFF';
+          ctx.stroke();
+
+          // Left emblem circle (mode badge)
+          const cxIcon = bx + 3 + (pillH - 6) * 0.5;
+          const cyIcon = sy;
+          ctx.beginPath();
+          ctx.arc(cxIcon, cyIcon, (pillH - 6) * 0.5, 0, Math.PI * 2);
+          ctx.fillStyle = isMetro ? '#0072CE' : 'rgba(255,255,255,0.22)';
+          ctx.fill();
+          ctx.font = '900 9px Manrope, sans-serif';
+          ctx.fillStyle = '#FFFFFF';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(symbol, cxIcon, cyIcon + 0.5);
+
+          // Route number text
+          ctx.font = '800 10.5px Manrope, sans-serif';
+          ctx.fillStyle = '#FFFFFF';
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(badgeNum, bx + 4 + iconW, sy + 0.5);
+          ctx.restore();
+        };
+
+        for (let l = 0; l < st.activeRoute.legs.length; l++) {
+          const leg = st.activeRoute.legs[l];
+          if (leg.type !== 'transit' || leg.points.length < 2) continue;
+          const kind = leg.transportKind || 'bus';
+          const color = leg.routeColor || '#FC3F1D';
+          const numText = leg.routeNumber || '';
+
+          const screenPts = leg.points.map((pt) => proj(pt.x, pt.z, is3D ? 2 : 0));
+          let totalPx = 0;
+          const cumPx: number[] = [0];
+          for (let k = 1; k < screenPts.length; k++) {
+            totalPx += Math.hypot(
+              screenPts[k].sx - screenPts[k - 1].sx,
+              screenPts[k].sy - screenPts[k - 1].sy
+            );
+            cumPx.push(totalPx);
+          }
+          if (totalPx < 16) continue;
+
+          const sampleAtPx = (targetDist: number) => {
+            const d = Math.max(0, Math.min(totalPx, targetDist));
+            for (let k = 1; k < cumPx.length; k++) {
+              if (cumPx[k] >= d) {
+                const segLen = Math.max(1e-4, cumPx[k] - cumPx[k - 1]);
+                const t = (d - cumPx[k - 1]) / segLen;
+                return {
+                  sx: screenPts[k - 1].sx + (screenPts[k].sx - screenPts[k - 1].sx) * t,
+                  sy: screenPts[k - 1].sy + (screenPts[k].sy - screenPts[k - 1].sy) * t,
+                };
+              }
+            }
+            return screenPts[screenPts.length - 1];
+          };
+
+          const midPt = sampleAtPx(totalPx * 0.5);
+          drawRouteLegBadge(midPt.sx, midPt.sy, kind, numText, color);
+          if (totalPx >= 240) {
+            const q1 = sampleAtPx(totalPx * 0.22);
+            const q3 = sampleAtPx(totalPx * 0.78);
+            drawRouteLegBadge(q1.sx, q1.sy, kind, numText, color);
+            drawRouteLegBadge(q3.sx, q3.sy, kind, numText, color);
+          }
+        }
+      }
+
       // 11. Selected arbitrary map point pin
       if (!st.photoMode && st.selectedEntity?.type === 'point') {
         const p = proj(st.selectedEntity.x, st.selectedEntity.z, 0);
@@ -4951,8 +5087,12 @@ export const MapCanvas3D: React.FC<MapCanvas3DProps> = ({
         st.isEditorMode &&
         st.editorTool === 'select' &&
         (st.multiSelectedItems.length >= 2 || (st.multiSelectMode && st.multiSelectedItems.length >= 1));
-      const handles = st.photoMode || isMultiSelectVisualActive ? null : getSelectedHandles(width, height);
+      const handles =
+        !st.isEditorMode || st.photoMode || isMultiSelectVisualActive
+          ? null
+          : getSelectedHandles(width, height);
       if (
+        st.isEditorMode &&
         !st.photoMode &&
         handles &&
         !st.isDrawingWing &&
@@ -6162,8 +6302,9 @@ export const MapCanvas3D: React.FC<MapCanvas3DProps> = ({
         return;
       }
 
-      // 1. Check direct interactive handles on selected object first
+      // 1. Check direct interactive handles on selected object first (editor mode only)
       if (
+        st.isEditorMode &&
         !st.mergeSourceBuildingId &&
         (st.editorTool === 'select' || st.editorTool === 'move-transit')
       ) {
@@ -6948,6 +7089,7 @@ export const MapCanvas3D: React.FC<MapCanvas3DProps> = ({
     // Hover detection using O(1) spatial queries (fast even with 10,000+ objects)
     let overHandle = false;
     if (
+      st.isEditorMode &&
       !st.isDrawingWing &&
       !st.mergeSourceBuildingId &&
       (st.editorTool === 'select' || st.editorTool === 'move-transit')

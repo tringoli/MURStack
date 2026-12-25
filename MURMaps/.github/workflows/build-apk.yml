@@ -1,0 +1,115 @@
+name: Build MURMaps Android APK
+
+on:
+  push:
+    branches: ['main']
+    paths:
+      - 'src/**'
+      - 'public/**'
+      - 'data/**'
+      - 'index.html'
+      - 'package.json'
+      - 'vite.config.ts'
+      - 'capacitor.config.json'
+      - '.github/workflows/build-apk.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install web dependencies
+        run: npm ci
+
+      - name: Build MURMaps web bundle for Android
+        env:
+          VITE_BASE_PATH: ./
+          VITE_STATIC_MODE: 'true'
+        run: npx vite build
+
+      - name: Sync repository map save into Android bundle
+        run: |
+          if [ -f "data/murs-edits.json" ]; then
+            mkdir -p dist/data
+            cp -f data/murs-edits.json dist/data/murs-edits.json
+            echo "Bundled data/murs-edits.json ($(wc -c < data/murs-edits.json) bytes)"
+          fi
+
+      - name: Add Capacitor Android platform
+        run: |
+          npm install --no-save @capacitor/core@latest @capacitor/cli@latest @capacitor/android@latest
+          rm -rf android
+          npx cap add android
+
+      - name: Configure MURMaps launcher name and icons
+        run: |
+          python3 - <<'PY'
+          import os, re, xml.etree.ElementTree as ET
+          strings_path = 'android/app/src/main/res/values/strings.xml'
+          if os.path.exists(strings_path):
+              with open(strings_path, 'r', encoding='utf-8') as f:
+                  text = f.read()
+              text = re.sub(r'<string name="app_name">.*?</string>', '<string name="app_name">MURMaps</string>', text)
+              text = re.sub(r'<string name="title_activity_main">.*?</string>', '<string name="title_activity_main">MURMaps</string>', text)
+              with open(strings_path, 'w', encoding='utf-8') as f:
+                  f.write(text)
+          PY
+          # Install official MURMaps launcher icons across Android densities
+          if [ -f "public/pwa-512x512.png" ]; then
+            for dir in mipmap-mdpi mipmap-hdpi mipmap-xhdpi mipmap-xxhdpi mipmap-xxxhdpi; do
+              mkdir -p "android/app/src/main/res/$dir"
+              cp -f public/pwa-512x512.png "android/app/src/main/res/$dir/ic_launcher.png"
+              cp -f public/pwa-512x512.png "android/app/src/main/res/$dir/ic_launcher_round.png"
+              cp -f public/pwa-maskable-512x512.png "android/app/src/main/res/$dir/ic_launcher_foreground.png"
+            done
+          fi
+          npx cap sync android
+
+      - name: Build Android APK (Debug signed for direct install)
+        working-directory: android
+        run: ./gradlew assembleDebug --no-daemon
+
+      - name: Prepare MURMaps.apk
+        run: |
+          mkdir -p apk-out
+          cp android/app/build/outputs/apk/debug/app-debug.apk apk-out/MURMaps.apk
+          ls -lh apk-out/MURMaps.apk
+
+      - name: Upload MURMaps.apk artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MURMaps-APK
+          path: apk-out/MURMaps.apk
+          retention-days: 90
+
+      - name: Publish MURMaps.apk to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest-apk
+          name: MURMaps (Android APK)
+          body: |
+            Актуальная мобильная сборка **MURMaps** для Android.
+            Скачайте `MURMaps.apk` и установите на устройство (разрешите установку из неизвестных источников при первом запуске).
+          files: apk-out/MURMaps.apk
+          make_latest: 'true'

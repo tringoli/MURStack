@@ -1,4 +1,5 @@
 import type { Building3D, CameraState, StreetSegment, WorldPoint } from '../types/map';
+import { SERVER_GROUND_Y } from './geometry';
 
 export interface ProjectedPoint {
   sx: number;
@@ -153,7 +154,7 @@ export function hitTestBuildingWithWing(
   useElevY = false
 ): { building: Building3D; wingId: string } | null {
   const is3D = camera.pitch > 0.5;
-  const GROUND_Y = 64;
+  const GROUND_Y = SERVER_GROUND_Y;
 
   let bestMatch: { building: Building3D; wingId: string } | null = null;
   let bestScoreY = -Infinity;

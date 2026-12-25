@@ -66,6 +66,7 @@ interface RoutePanelProps {
   effectiveDepartureMs: number;
   onChangeDepartureTimeMode: (mode: 'now' | 'custom') => void;
   onChangeCustomDepartureTime: (hhmm: string) => void;
+  onSelectRouteById?: (routeId: string) => void;
 }
 
 interface SearchOption {
@@ -110,6 +111,7 @@ export const RoutePanel: React.FC<RoutePanelProps> = ({
   effectiveDepartureMs,
   onChangeDepartureTimeMode,
   onChangeCustomDepartureTime,
+  onSelectRouteById,
 }) => {
   const [queryA, setQueryA] = useState(pointA?.label ?? '');
   const [queryB, setQueryB] = useState(pointB?.label ?? '');
@@ -817,7 +819,25 @@ export const RoutePanel: React.FC<RoutePanelProps> = ({
                       <div className="flex items-start justify-between gap-2">
                         <div className="text-sm font-semibold text-neutral-900 dark:text-neutral-100 leading-snug">
                           {leg.type === 'transit' && leg.transportKind ? (
-                            <span className="inline-flex items-center gap-1.5 flex-wrap">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (leg.routeId && onSelectRouteById) {
+                                  onSelectRouteById(leg.routeId);
+                                }
+                              }}
+                              disabled={!leg.routeId || !onSelectRouteById}
+                              title={
+                                leg.routeId
+                                  ? 'Открыть информацию о маршруте и выделить на карте'
+                                  : undefined
+                              }
+                              className={`inline-flex items-center gap-1.5 flex-wrap text-left rounded-lg px-1 -mx-1 py-0.5 transition-colors ${
+                                leg.routeId && onSelectRouteById
+                                  ? 'hover:bg-neutral-100 dark:hover:bg-neutral-800/80 cursor-pointer'
+                                  : ''
+                              }`}
+                            >
                               {leg.transportKind === 'metro' &&
                               (leg.points.length === 0 ||
                                 leg.points.some((pt) => isMuromorskCoordinate(pt.x, pt.z))) ? (
@@ -830,8 +850,8 @@ export const RoutePanel: React.FC<RoutePanelProps> = ({
                                   {leg.routeNumber || getTransportLabelRu(leg.transportKind)}
                                 </span>
                               )}
-                              <span>{leg.fromName}</span>
-                            </span>
+                              <span className="underline-offset-2 hover:underline">{leg.fromName}</span>
+                            </button>
                           ) : (
                             leg.instruction
                           )}

@@ -1,0 +1,13 @@
+{
+  "appId": "ru.murs.murmaps",
+  "appName": "MURMaps",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "allowMixedContent": true,
+    "captureInput": false,
+    "backgroundColor": "#F4F2EA"
+  }
+}

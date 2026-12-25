@@ -2,7 +2,6 @@ import React, { useMemo, useState } from 'react';
 import {
   Check,
   Copy,
-  Globe,
   Navigation,
   Pencil,
   TrainFront,
@@ -14,7 +13,6 @@ import type {
   MtrRoute,
   MtrStation,
   RoadClass,
-  RoofType,
   RouteEndpoint,
   SelectedEntity,
 } from '../types/map';
@@ -31,6 +29,10 @@ import { MuromorskMetroBadge } from './MuromorskMetroBadge';
 import { isMuromorskMetroRoute } from '../utils/mursTransitBrand';
 import { buildStationCombinedModesMap } from '../utils/transitStopIcons';
 import { POI_ICON_MAP, resolveBuildingIconKind } from '../utils/poiIcons';
+import {
+  cleanBuildingDescriptionForViewMode,
+  cleanBuildingTitleForViewMode,
+} from '../utils/viewModeFormat';
 
 interface PlaceCardProps {
   entity: SelectedEntity;
@@ -39,10 +41,11 @@ interface PlaceCardProps {
   onClose: () => void;
   onRouteTo: (ep: RouteEndpoint) => void;
   onRouteFrom: (ep: RouteEndpoint) => void;
-  onOpenBlueMap: (x: number, z: number) => void;
+  onOpenBlueMap?: (x: number, z: number) => void;
   onEditEntity: (entity: SelectedEntity) => void;
   onDeleteEntity?: (entity: SelectedEntity) => void;
   onSelectStation: (station: MtrStation) => void;
+  onSelectRoute?: (route: MtrRoute) => void;
 }
 
 const CATEGORY_LABELS: Record<BuildingCategory, string> = {
@@ -68,13 +71,6 @@ const ROAD_LABELS: Record<RoadClass, string> = {
   railway: 'Железная дорога',
 };
 
-const ROOF_LABELS: Record<RoofType, string> = {
-  flat: 'Плоская крыша',
-  pitched: 'Скатная крыша',
-  curved: 'Кривая / сводчатая крыша',
-  complex: 'Сложная крыша',
-};
-
 export const PlaceCard: React.FC<PlaceCardProps> = ({
   entity,
   stations,
@@ -82,10 +78,10 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
   onClose,
   onRouteTo,
   onRouteFrom,
-  onOpenBlueMap,
   onEditEntity,
   onDeleteEntity,
   onSelectStation,
+  onSelectRoute,
 }) => {
   const [copied, setCopied] = useState(false);
   const combinedModesMap = useMemo(() => buildStationCombinedModesMap(stations), [stations]);
@@ -100,18 +96,18 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
   if (entity.type === 'building') {
     const b = entity.data;
     const baseY = Math.round(b.baseY ?? SERVER_GROUND_Y);
-    title = b.name;
+    title = cleanBuildingTitleForViewMode(b.name) || b.name;
     subtitle = `${CATEGORY_LABELS[b.category]} · ${b.district}`;
     addressLine = `${b.street}, д. ${b.houseNumber}`;
     coords = { x: Math.round(b.x), y: baseY, z: Math.round(b.z) };
-    description = b.description;
+    description = cleanBuildingDescriptionForViewMode(b.description);
     canEdit = true;
   } else if (entity.type === 'poi') {
     const poi = entity.data;
     const meta = POI_ICON_MAP[poi.icon] ?? POI_ICON_MAP.star;
     title = poi.name;
-    subtitle = `${meta.label} · Метка на карте`;
-    addressLine = `Координаты: ${Math.round(poi.x)}, ${Math.round(poi.z)}`;
+    subtitle = meta.label;
+    addressLine = '';
     coords = {
       x: Math.round(poi.x),
       y: Math.round(poi.y ?? SERVER_GROUND_Y),
@@ -134,15 +130,15 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
     title = st.name;
     subtitle = `${ROAD_LABELS[st.roadClass]} · ${st.district}`;
     const oneWaySuffix =
-      st.oneWay === 'forward'
-        ? ' · Одностороннее →'
-        : st.oneWay === 'reverse'
-        ? ' · Одностороннее ←'
+      st.oneWay === 'forward' || st.oneWay === 'reverse'
+        ? 'Одностороннее движение · '
         : '';
     addressLine =
       st.roadClass === 'railway'
-        ? `Ширина пути ${st.width} м · Рельсовый коридор`
-        : `Ширина ${st.width} м${oneWaySuffix} · ${
+        ? 'Железнодорожный участок'
+        : st.roadClass === 'pedestrian'
+        ? 'Пешеходная зона'
+        : `${oneWaySuffix}${
             st.simAllowed ? 'Доступно для пеших и СИМ' : 'Только пешеходное движение'
           }`;
     coords = { x: Math.round(mid.x), y: elevY, z: Math.round(mid.z) };
@@ -164,7 +160,7 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
         : feat.kind === 'park'
         ? 'Парк / сквер · Муроморск'
         : 'Площадь · Муроморск';
-    addressLine = `Контур из ${feat.polygon.length} вершин`;
+    addressLine = '';
     coords = { x: Math.round(cx), y: SERVER_GROUND_Y, z: Math.round(cz) };
     canEdit = true;
   } else if (entity.type === 'route') {
@@ -187,13 +183,13 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
         : 'Район города';
     title = pl.name;
     subtitle = pl.subtitle ? `${tierRu} · ${pl.subtitle}` : tierRu;
-    addressLine = `Подпись на карте · Приоритет ${pl.priority}`;
+    addressLine = '';
     coords = { x: Math.round(pl.x), y: SERVER_GROUND_Y, z: Math.round(pl.z) };
     canEdit = true;
   } else {
     title = entity.label || 'Точка на карте';
     subtitle = 'Муроморск';
-    addressLine = `Координаты: ${entity.x}, ${entity.z}`;
+    addressLine = '';
     coords = { x: Math.round(entity.x), y: SERVER_GROUND_Y, z: Math.round(entity.z) };
   }
 
@@ -284,15 +280,15 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
         </button>
       </div>
 
-      {/* Address & Specs */}
-      <div className="space-y-1.5 text-sm">
-        <div className="text-neutral-800 dark:text-neutral-200 font-medium">{addressLine}</div>
-        {entity.type === 'building' && (
-          <div className="space-y-1 text-xs text-neutral-500 dark:text-neutral-400 tabular-nums">
-            <div>
+      {/* Address & Clean Info */}
+      {(addressLine || entity.type === 'building' || description) && (
+        <div className="space-y-1.5 text-sm">
+          {addressLine && (
+            <div className="text-neutral-800 dark:text-neutral-200 font-medium">{addressLine}</div>
+          )}
+          {entity.type === 'building' && (
+            <div className="text-xs text-neutral-500 dark:text-neutral-400 tabular-nums">
               <span>{entity.data.floors} эт.</span>
-              <span aria-hidden="true"> · </span>
-              <span>Высота {entity.data.height} м</span>
               {entity.data.wings && entity.data.wings.length > 1 && (
                 <>
                   <span aria-hidden="true"> · </span>
@@ -302,33 +298,14 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
                 </>
               )}
             </div>
-            <div>
-              <span>{ROOF_LABELS[entity.data.roofType ?? 'flat']}</span>
-              {entity.data.measuredWidth && entity.data.measuredDepth && (
-                <>
-                  <span aria-hidden="true"> · </span>
-                  <span>
-                    {Math.round(entity.data.measuredWidth)}×{Math.round(entity.data.measuredDepth)} м
-                  </span>
-                </>
-              )}
-              {entity.data.isUserEdited && (
-                <>
-                  <span aria-hidden="true"> · </span>
-                  <span className="text-amber-700 dark:text-amber-400 font-medium">
-                    Изменено
-                  </span>
-                </>
-              )}
-            </div>
-          </div>
-        )}
-        {description && (
-          <p className="text-xs text-neutral-600 dark:text-neutral-300 leading-relaxed pt-1">
-            {description}
-          </p>
-        )}
-      </div>
+          )}
+          {description && (
+            <p className="text-xs text-neutral-600 dark:text-neutral-300 leading-relaxed pt-1">
+              {description}
+            </p>
+          )}
+        </div>
+      )}
 
       {/* Coordinates Copy Row */}
       <div className="flex items-center justify-between gap-2 py-2 px-3 rounded-xl bg-neutral-100/90 dark:bg-[#272A32]">
@@ -373,37 +350,31 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
         </button>
       </div>
 
-      <div className="flex items-center gap-2">
-        <button
-          type="button"
-          onClick={() => onOpenBlueMap(coords.x, coords.z)}
-          className="flex-1 h-9 px-3 rounded-xl border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-50 dark:hover:bg-neutral-800 text-xs font-semibold text-neutral-800 dark:text-neutral-200 flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
-        >
-          <Globe className="w-3.5 h-3.5" aria-hidden="true" />
-          <span>Спутник</span>
-        </button>
-        {canEdit && (
-          <button
-            type="button"
-            onClick={() => onEditEntity(entity)}
-            className="h-9 px-3 rounded-xl border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-50 dark:hover:bg-neutral-800 text-xs font-semibold text-neutral-800 dark:text-neutral-200 flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
-          >
-            <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>В редактор</span>
-          </button>
-        )}
-        {canDelete && onDeleteEntity && (
-          <button
-            type="button"
-            onClick={() => onDeleteEntity(entity)}
-            aria-label="Удалить объект"
-            title="Удалить с карты"
-            className="h-9 px-2.5 rounded-xl border border-red-200 dark:border-red-800/80 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors shrink-0"
-          >
-            <Trash2 className="w-4 h-4" />
-          </button>
-        )}
-      </div>
+      {(canEdit || (canDelete && onDeleteEntity)) && (
+        <div className="flex items-center gap-2">
+          {canEdit && (
+            <button
+              type="button"
+              onClick={() => onEditEntity(entity)}
+              className="flex-1 h-9 px-3 rounded-xl border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-50 dark:hover:bg-neutral-800 text-xs font-semibold text-neutral-800 dark:text-neutral-200 flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+            >
+              <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>В редактор</span>
+            </button>
+          )}
+          {canDelete && onDeleteEntity && (
+            <button
+              type="button"
+              onClick={() => onDeleteEntity(entity)}
+              aria-label="Удалить объект"
+              title="Удалить с карты"
+              className="h-9 px-2.5 rounded-xl border border-red-200 dark:border-red-800/80 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors shrink-0"
+            >
+              <Trash2 className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Serving Routes for Stations */}
       {servingRoutes.length > 0 && (
@@ -411,11 +382,13 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
           <div className="text-xs font-semibold text-neutral-500 dark:text-neutral-400 mb-2">
             Маршруты через остановку
           </div>
-          <div className="space-y-1.5">
+          <div className="space-y-1">
             {servingRoutes.map((rt) => (
-              <div
+              <button
                 key={rt.id}
-                className="flex items-center justify-between gap-2 text-xs py-1"
+                type="button"
+                onClick={() => onSelectRoute?.(rt)}
+                className="w-full flex items-center justify-between gap-2 text-xs py-1.5 px-2 -mx-2 rounded-lg text-left hover:bg-neutral-100 dark:hover:bg-neutral-800/70 transition-colors cursor-pointer"
               >
                 <div className="flex items-center gap-2 min-w-0">
                   {isMuromorskMetroRoute(rt) ? (
@@ -428,14 +401,14 @@ export const PlaceCard: React.FC<PlaceCardProps> = ({
                       {rt.number}
                     </span>
                   )}
-                  <span className="text-neutral-800 dark:text-neutral-200 truncate">
+                  <span className="text-neutral-800 dark:text-neutral-200 truncate font-medium">
                     {rt.name}
                   </span>
                 </div>
                 <span className="font-mono tabular-nums text-neutral-500 dark:text-neutral-400 shrink-0">
                   ~{Math.round(rt.headwaySec / 60)} мин
                 </span>
-              </div>
+              </button>
             ))}
           </div>
         </div>

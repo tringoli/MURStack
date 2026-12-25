@@ -9,6 +9,7 @@
     "local:dev": "node start-local.mjs --dev",
     "start": "node server.ts",
     "build": "vite build && node scripts/build-server.mjs",
+    "build:pages": "VITE_BASE_PATH=/MURStack/ VITE_STATIC_MODE=true vite build",
     "preview": "vite preview",
     "clean": "node -e \"import('node:fs').then(fs => { fs.rmSync('dist', { recursive: true, force: true }); fs.rmSync('server.js', { force: true }); })\"",
     "lint": "tsc --noEmit"
@@ -26,6 +27,7 @@
     "motion": "^12.23.24"
   },
   "devDependencies": {
+    "@types/express": "^4.17.21",
     "@types/node": "^22.14.0",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
@@ -34,6 +36,6 @@
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2",
-    "@types/express": "^4.17.21"
+    "vite-plugin-pwa": "^2.0.0"
   }
 }

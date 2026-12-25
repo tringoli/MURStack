@@ -18,6 +18,8 @@ import { RoutePanel } from './components/RoutePanel';
 import { PlaceCard } from './components/PlaceCard';
 import { EditorPanel } from './components/EditorPanel';
 import { SynthesisPanel } from './components/SynthesisPanel';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import {
   buildFallbackMtrData,
   DEFAULT_BUILDINGS,
@@ -111,6 +113,15 @@ import {
   buildTerrainReliefCanvas,
   decodeTerrainElevationTile,
 } from './utils/terrainRelief';
+import { resolveEditorToolHotkey } from './utils/editorHotkeys';
+import {
+  fetchBackendJson,
+  isStaticHostMode,
+  loadRepositoryEdits,
+  resolveBlueMapTileUrl,
+  resolvePublicAssetUrl,
+  shouldApplyRemoteEdits,
+} from './utils/staticHost';
 import {
   addWingToBuilding,
   computePolygonCentroidAndDims,
@@ -875,11 +886,13 @@ export default function App() {
             // ignore
           }
         }
-        fetch('/api/edits', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: serialized,
-        }).catch(() => {});
+        if (!isStaticHostMode()) {
+          fetch('/api/edits', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: serialized,
+          }).catch(() => {});
+        }
       };
       // Always defer JSON serialization off the interactive frame
       saveDebounceRef.current = window.setTimeout(flushPersist, immediate ? 40 : 320);
@@ -930,29 +943,12 @@ export default function App() {
   useEffect(() => {
     let cancelled = false;
 
-    fetch('/api/edits')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((serverEdits: MapEditsPayload | null) => {
-        if (cancelled || !serverEdits) return;
+    loadRepositoryEdits()
+      .then((remoteEdits: MapEditsPayload | null) => {
+        if (cancelled || !remoteEdits) return;
         const local = loadLocalEdits();
-        const serverHasData =
-          (serverEdits.buildings?.length || 0) > 0 ||
-          (serverEdits.streets?.length || 0) > 0 ||
-          (serverEdits.landFeatures?.length || 0) > 0 ||
-          (serverEdits.pois?.length || 0) > 0 ||
-          Object.keys(serverEdits.stationOverrides || {}).length > 0 ||
-          Object.keys(serverEdits.routeOverrides || {}).length > 0 ||
-          (serverEdits.deletedBuildingIds?.length || 0) > 0;
-        const localHasData =
-          local.buildings.length > 0 ||
-          local.streets.length > 0 ||
-          (local.landFeatures?.length || 0) > 0 ||
-          (local.pois?.length || 0) > 0 ||
-          Object.keys(local.stationOverrides || {}).length > 0 ||
-          Object.keys(local.routeOverrides || {}).length > 0 ||
-          local.deletedBuildingIds.length > 0;
-        if (serverHasData && (!localHasData || serverEdits.updatedAt > local.updatedAt)) {
-          const normalized = { ...EMPTY_EDITS, ...serverEdits };
+        if (shouldApplyRemoteEdits(local, remoteEdits)) {
+          const normalized = { ...EMPTY_EDITS, ...remoteEdits };
           editsRef.current = normalized;
           setEdits(normalized);
           if (normalized.buildings.length < 400) {
@@ -1027,9 +1023,9 @@ export default function App() {
     };
 
     Promise.all([
-      fetch('/api/mtr/stations-and-routes').then((r) => (r.ok ? r.json() : null)),
-      fetch('/api/mtr/departures').then((r) => (r.ok ? r.json() : null)),
-      fetch('/api/magic/tracks').then((r) => (r.ok ? r.json() : null)),
+      fetchBackendJson<any>('/api/mtr/stations-and-routes'),
+      fetchBackendJson<any>('/api/mtr/departures'),
+      fetchBackendJson<any>('/api/magic/tracks'),
     ])
       .then(([srRes, depRes, magicRes]) => {
         if (cancelled) return;
@@ -1066,8 +1062,8 @@ export default function App() {
 
     // Periodically refresh real MTR departures so live transit positions & wait times stay synced
     const depRefreshId = window.setInterval(() => {
-      fetch('/api/mtr/departures')
-        .then((r) => (r.ok ? r.json() : null))
+      if (isStaticHostMode()) return;
+      fetchBackendJson<{ payload?: RawDeparturesPayload }>('/api/mtr/departures')
         .then((depRes) => {
           if (cancelled || !depRes?.payload) return;
           const depPayload = depRes.payload as RawDeparturesPayload;
@@ -1090,9 +1086,8 @@ export default function App() {
     setMagicRefreshing(true);
     try {
       let loaded = false;
-      const res = await fetch('/api/magic/tracks?refresh=1');
-      if (res.ok) {
-        const magicRes = await res.json();
+      const magicRes = await fetchBackendJson<any>('/api/magic/tracks?refresh=1');
+      if (magicRes) {
         const p = magicRes?.payload;
         if (p) {
           if (typeof p.endpoint === 'string') setMagicEndpoint(p.endpoint);
@@ -1311,7 +1306,7 @@ export default function App() {
                   resolve();
                 };
                 img.onerror = () => resolve();
-                img.src = `/api/bluemap/tile/${lod}/${tx}/${tz}`;
+                img.src = resolveBlueMapTileUrl(lod, tx, tz);
               })
           )
         );
@@ -1575,7 +1570,7 @@ export default function App() {
       img.onerror = () => {
         inFlightTileKeysRef.current.delete(key);
       };
-      img.src = `/api/bluemap/tile/${lod}/${tx}/${tz}`;
+      img.src = resolveBlueMapTileUrl(lod, tx, tz);
     }
   }, [
     mapStyle,
@@ -3433,15 +3428,28 @@ export default function App() {
       if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
 
       if ((e.ctrlKey || e.metaKey) && isEditorMode && !photoMode) {
-        const keyLower = e.key.toLowerCase();
-        if (keyLower === 'y' || (keyLower === 'z' && e.shiftKey)) {
+        const code = e.code;
+        if (code === 'KeyY' || (code === 'KeyZ' && e.shiftKey)) {
           e.preventDefault();
           handleRedo();
           return;
         }
-        if (keyLower === 'z' && !e.shiftKey) {
+        if (code === 'KeyZ' && !e.shiftKey) {
           e.preventDefault();
           handleUndo();
+          return;
+        }
+        if (code === 'KeyS' && !e.shiftKey) {
+          e.preventDefault();
+          window.dispatchEvent(
+            new CustomEvent('murmaps-editor-action', { detail: { action: 'submit-active-form' } })
+          );
+          return;
+        }
+        if (code === 'KeyE' && !e.shiftKey) {
+          e.preventDefault();
+          handleExportJson();
+          setLastEditorNotice('Схема экспортирована в JSON');
           return;
         }
       }
@@ -3506,6 +3514,148 @@ export default function App() {
       }
 
       if (!isEditorMode || photoMode) return;
+
+      // Layout-independent editor tool hotkeys (1-9, V/B/R/P/T/L/M/G/E)
+      const toolFromKey = resolveEditorToolHotkey(e);
+      if (toolFromKey) {
+        e.preventDefault();
+        setEditorTool(toolFromKey);
+        if (toolFromKey !== 'add-building') {
+          setIsDrawingWing(false);
+        }
+        if (toolFromKey !== 'synthesis') {
+          setIsSelectingSynthesisArea(false);
+        }
+        return;
+      }
+
+      // Single-key layout-independent editor actions (no Ctrl/Meta/Alt)
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+        if (e.code === 'KeyQ') {
+          e.preventDefault();
+          setIsEditorMode(false);
+          setIsSelectingSynthesisArea(false);
+          return;
+        }
+        if (e.code === 'KeyH') {
+          e.preventDefault();
+          setMapStyle((s) => (s === 'hybrid' ? 'vector' : 'hybrid'));
+          return;
+        }
+        if (e.code === 'KeyF') {
+          e.preventDefault();
+          setLayers((prev) => ({ ...prev, terrainRelief: !prev.terrainRelief }));
+          return;
+        }
+        if (e.code === 'KeyI' || e.code === 'BracketLeft') {
+          e.preventDefault();
+          window.dispatchEvent(
+            new CustomEvent('murmaps-editor-action', { detail: { action: 'toggle-drawer' } })
+          );
+          return;
+        }
+        if (e.code === 'KeyX') {
+          e.preventDefault();
+          setIsMultiSelectMode((v) => {
+            const next = !v;
+            setLastEditorNotice(
+              next ? 'Режим мультивыделения включён' : 'Режим мультивыделения выключен'
+            );
+            return next;
+          });
+          return;
+        }
+        if (e.code === 'Digit0') {
+          e.preventDefault();
+          setCamera((c) => ({ ...c, pitch: 0, bearing: 0 }));
+          setLastEditorNotice('Вид сброшен на север (0°)');
+          return;
+        }
+        if (editorTool === 'add-street') {
+          if (e.code === 'KeyY') {
+            e.preventDefault();
+            window.dispatchEvent(
+              new CustomEvent('murmaps-editor-action', {
+                detail: { action: 'toggle-road-height-mode' },
+              })
+            );
+            return;
+          }
+          if (e.code === 'KeyZ') {
+            e.preventDefault();
+            setDraftStreetElevationY(SERVER_GROUND_Y);
+            setLastEditorNotice(`Уровень земли (0 м, Y=${SERVER_GROUND_Y})`);
+            return;
+          }
+        }
+        if (editorTool === 'add-land') {
+          if (e.code === 'KeyS') {
+            e.preventDefault();
+            setSnapToLand((v) => {
+              const next = !v;
+              setLastEditorNotice(
+                next ? 'Привязка к узлам территорий: вкл.' : 'Привязка к узлам территорий: выкл.'
+              );
+              return next;
+            });
+            return;
+          }
+          if (e.code === 'KeyJ') {
+            e.preventDefault();
+            window.dispatchEvent(
+              new CustomEvent('murmaps-editor-action', { detail: { action: 'set-land-kind-park' } })
+            );
+            return;
+          }
+          if (e.code === 'KeyW') {
+            e.preventDefault();
+            window.dispatchEvent(
+              new CustomEvent('murmaps-editor-action', {
+                detail: { action: 'set-land-kind-water' },
+              })
+            );
+            return;
+          }
+          if (e.code === 'KeyK') {
+            e.preventDefault();
+            window.dispatchEvent(
+              new CustomEvent('murmaps-editor-action', {
+                detail: { action: 'set-land-kind-square' },
+              })
+            );
+            return;
+          }
+        }
+        if (editorTool === 'add-building') {
+          if (e.code === 'KeyA') {
+            e.preventDefault();
+            setSnapToRoad((v) => {
+              const next = !v;
+              setLastEditorNotice(
+                next ? 'Выравнивание по дорогам: вкл.' : 'Выравнивание по дорогам: выкл.'
+              );
+              return next;
+            });
+            return;
+          }
+          if (e.code === 'KeyS') {
+            e.preventDefault();
+            setSnapToBuilding((v) => {
+              const next = !v;
+              setLastEditorNotice(
+                next ? 'Стыковка к зданиям: вкл.' : 'Стыковка к зданиям: выкл.'
+              );
+              return next;
+            });
+            return;
+          }
+        }
+        if (e.code === 'KeyW' && resolvedSelectedEntity?.type === 'building') {
+          e.preventDefault();
+          setIsDrawingWing((v) => !v);
+          return;
+        }
+      }
 
       // Enter: merge multi-selected buildings OR close synthesis polygon OR create active draft object
       if (e.key === 'Enter') {
@@ -3758,6 +3908,7 @@ export default function App() {
     handleDeleteLandFeature,
     handleDeletePoi,
     handleDeletePlace,
+    handleExportJson,
   ]);
 
   return (
@@ -4308,7 +4459,7 @@ export default function App() {
                             aria-hidden="true"
                           >
                             <img
-                              src="/assets/aistudio/____________8ba2e7f1.png"
+                              src={resolvePublicAssetUrl('assets/aistudio/____________8ba2e7f1.png')}
                               alt=""
                               className="w-full h-full object-contain select-none"
                               draggable={false}
@@ -4502,6 +4653,17 @@ export default function App() {
                             setMobileSheetSnap('collapsed');
                           }
                         }}
+                        onSelectRouteById={(routeId) => {
+                          const rt = routes.find((r) => r.id === routeId);
+                          if (rt) {
+                            setSelectedEntity({ type: 'route', data: rt });
+                            setActiveTab('explore');
+                            if (rt.stops.length > 0) {
+                              const mid = rt.stops[Math.floor(rt.stops.length / 2)];
+                              flyTo(mid.x, mid.z, Math.max(camera.zoom, 0.22));
+                            }
+                          }
+                        }}
                       />
                     )}
 
@@ -4603,6 +4765,13 @@ export default function App() {
                             onSelectStation={(st) => {
                               setSelectedEntity({ type: 'station', data: st });
                               flyTo(st.x, st.z, 0.55);
+                            }}
+                            onSelectRoute={(rt) => {
+                              setSelectedEntity({ type: 'route', data: rt });
+                              if (rt.stops.length > 0) {
+                                const mid = rt.stops[Math.floor(rt.stops.length / 2)];
+                                flyTo(mid.x, mid.z, Math.max(camera.zoom, 0.22));
+                              }
                             }}
                           />
                         ) : (
@@ -4858,6 +5027,7 @@ export default function App() {
                       <Download className="w-3.5 h-3.5" aria-hidden="true" />
                       <span>Сохранить</span>
                     </button>
+                    <PWAInstallButton />
                   </div>
                 </>
               )}
@@ -4893,7 +5063,7 @@ export default function App() {
             aria-hidden="true"
           >
             <img
-              src="/assets/aistudio/____________8ba2e7f1.png"
+              src={resolvePublicAssetUrl('assets/aistudio/____________8ba2e7f1.png')}
               alt=""
               className="w-full h-full object-contain select-none"
               draggable={false}
@@ -4971,6 +5141,7 @@ export default function App() {
         onChange={handleLoadSaveFileChange}
         className="hidden"
       />
+      <OfflineIndicator />
     </div>
   );
 }

@@ -73,6 +73,8 @@ import {
   syncBuildingFromWings,
 } from '../utils/buildingOps';
 import { POI_ICON_CATALOG, POI_ICON_MAP } from '../utils/poiIcons';
+import { withHotkeyTitle, type EditorHotkeyId } from '../utils/editorHotkeys';
+import { resolvePublicAssetUrl } from '../utils/staticHost';
 
 interface EditorPanelProps {
   editorTool: EditorTool;
@@ -354,6 +356,44 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
       setDrawerOpen(true);
     }
   }, [isSelectingSynthesisArea, editorTool]);
+
+  const [roadHeightMode, setRoadHeightMode] = useState<'flat' | 'sloped'>('flat');
+
+  useEffect(() => {
+    const onEditorAction = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ action?: string }>).detail;
+      if (!detail?.action) return;
+      if (detail.action === 'toggle-drawer') {
+        setDrawerOpen((o) => !o);
+      } else if (detail.action === 'toggle-road-height-mode') {
+        setRoadHeightMode((m) => {
+          const next = m === 'flat' ? 'sloped' : 'flat';
+          setStatusMsg(
+            next === 'sloped'
+              ? 'Построение дороги по высоте: каждая новая точка берёт текущий Y'
+              : 'Построение дороги: единый уровень высоты'
+          );
+          return next;
+        });
+      } else if (detail.action === 'submit-active-form') {
+        const activeForm = document.querySelector<HTMLFormElement>(
+          'aside[aria-label="Свойства объекта в редакторе"] form'
+        );
+        activeForm?.requestSubmit();
+      } else if (detail.action === 'set-land-kind-park') {
+        setLKind('park');
+        onChangeDraftLandKind?.('park');
+      } else if (detail.action === 'set-land-kind-water') {
+        setLKind('water');
+        onChangeDraftLandKind?.('water');
+      } else if (detail.action === 'set-land-kind-square') {
+        setLKind('square');
+        onChangeDraftLandKind?.('square');
+      }
+    };
+    window.addEventListener('murmaps-editor-action', onEditorAction);
+    return () => window.removeEventListener('murmaps-editor-action', onEditorAction);
+  }, [onChangeDraftLandKind]);
 
   // Building form state
   const [bId, setBId] = useState<string | null>(null);
@@ -822,12 +862,19 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
       const deltaY = roundedElev - oldElev;
       if (selectedEntity.data.points3D && selectedEntity.data.points3D.length === points.length) {
         points3D =
-          deltaY === 0
+          roadHeightMode === 'flat'
+            ? selectedEntity.data.points3D.map((p) => ({ ...p, y: roundedElev }))
+            : deltaY === 0
             ? selectedEntity.data.points3D
             : selectedEntity.data.points3D.map((p) => ({ ...p, y: p.y + deltaY }));
+      } else if (roadHeightMode === 'flat') {
+        points3D = points.map((p) => ({ x: p.x, y: roundedElev, z: p.z }));
       }
     } else if (draftStreetPoints3D && draftStreetPoints3D.length === points.length) {
-      points3D = draftStreetPoints3D;
+      points3D =
+        roadHeightMode === 'flat'
+          ? draftStreetPoints3D.map((p) => ({ ...p, y: roundedElev }))
+          : draftStreetPoints3D;
     }
 
     const street: StreetSegment = {
@@ -1049,16 +1096,24 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
     );
   });
 
-  const TOOLS: Array<{ id: EditorTool; label: string; icon: React.ComponentType<{ className?: string }>; danger?: boolean }> = [
-    { id: 'select', label: 'Выбор', icon: MousePointerClick },
-    { id: 'add-building', label: 'Здание', icon: Building2 },
-    { id: 'add-street', label: 'Дорога / ЖД', icon: RouteIcon },
-    { id: 'add-poi', label: 'Метка', icon: MapPin },
-    { id: 'add-place', label: 'Города / Районы', icon: Type },
-    { id: 'add-land', label: 'Территории', icon: Trees },
-    { id: 'move-transit', label: 'Линии и остановки', icon: TrainFront },
-    { id: 'synthesis', label: 'Синтез', icon: Cpu },
-    { id: 'delete-area', label: 'Ластик', icon: Eraser, danger: true },
+  const TOOLS: Array<{
+    id: EditorTool;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    hotkeyId: EditorHotkeyId;
+    hotkeyKey: string;
+    danger?: boolean;
+    shortLabel?: string;
+  }> = [
+    { id: 'select', label: 'Выбор', icon: MousePointerClick, hotkeyId: 'tool-select', hotkeyKey: '1' },
+    { id: 'add-building', label: 'Здание', icon: Building2, hotkeyId: 'tool-building', hotkeyKey: '2' },
+    { id: 'add-street', label: 'Дорога / ЖД', shortLabel: 'Дорога', icon: RouteIcon, hotkeyId: 'tool-street', hotkeyKey: '3' },
+    { id: 'add-poi', label: 'Метка', icon: MapPin, hotkeyId: 'tool-poi', hotkeyKey: '4' },
+    { id: 'add-place', label: 'Города / Районы', shortLabel: 'Районы', icon: Type, hotkeyId: 'tool-place', hotkeyKey: '5' },
+    { id: 'add-land', label: 'Территории', shortLabel: 'Зоны', icon: Trees, hotkeyId: 'tool-land', hotkeyKey: '6' },
+    { id: 'move-transit', label: 'Линии и остановки', shortLabel: 'Транспорт', icon: TrainFront, hotkeyId: 'tool-transit', hotkeyKey: '7' },
+    { id: 'synthesis', label: 'Синтез', icon: Cpu, hotkeyId: 'tool-synthesis', hotkeyKey: '8' },
+    { id: 'delete-area', label: 'Ластик', icon: Eraser, hotkeyId: 'tool-eraser', hotkeyKey: '9', danger: true },
   ];
 
   return (
@@ -1066,32 +1121,36 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
       {/* Top Yandex Map Editor Command Bar */}
       <header
         aria-label="Панель инструментов редактора карты"
-        className="fixed top-0 left-0 right-0 min-h-14 sm:h-14 py-2 sm:py-0 z-30 bg-white dark:bg-[#1E2027] border-b border-neutral-200 dark:border-neutral-700/80 shadow-[0_2px_12px_rgba(0,0,0,0.06)] px-3 sm:px-4 flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-2 gap-y-1.5 sm:gap-3 murs-anim-slide-down"
+        className="fixed top-0 left-0 right-0 min-h-14 sm:h-14 py-2 sm:py-0 z-30 bg-white dark:bg-[#1E2027] border-b border-neutral-200 dark:border-neutral-700/80 shadow-[0_2px_12px_rgba(0,0,0,0.06)] px-2.5 sm:px-3 flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-2 gap-y-1.5 murs-anim-slide-down"
       >
         {/* Zone 1: Back to Map & Editor Brand */}
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={onExitEditor}
-            className="h-9 px-3 rounded-xl bg-neutral-100 hover:bg-neutral-200 dark:bg-[#2B2E37] dark:hover:bg-[#353945] text-neutral-900 dark:text-white text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+            title={withHotkeyTitle('Вернуться на карту', 'action-exit')}
+            className="h-9 px-2.5 rounded-xl bg-neutral-100 hover:bg-neutral-200 dark:bg-[#2B2E37] dark:hover:bg-[#353945] text-neutral-900 dark:text-white text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
           >
             <ArrowLeft className="w-4 h-4" aria-hidden="true" />
             <span>На карту</span>
+            <kbd className="hidden md:inline-block px-1 py-0.5 rounded bg-white/80 dark:bg-black/30 text-[9px] font-mono text-neutral-500 dark:text-neutral-400 leading-none">
+              Q
+            </kbd>
           </button>
-          <div className="hidden lg:flex items-center gap-2">
+          <div className="hidden lg:flex items-center gap-1.5">
             <span
               className="w-7 h-7 rounded-lg bg-sky-50/90 dark:bg-sky-950/45 border border-sky-200/80 dark:border-sky-500/25 flex items-center justify-center shrink-0 p-0.5"
               aria-hidden="true"
             >
               <img
-                src="/assets/aistudio/____________8ba2e7f1.png"
+                src={resolvePublicAssetUrl('assets/aistudio/____________8ba2e7f1.png')}
                 alt=""
                 className="w-full h-full object-contain select-none"
                 draggable={false}
               />
             </span>
             <span className="text-sm font-bold text-neutral-950 dark:text-white whitespace-nowrap">
-              MURMaps · Редактор
+              MURMaps<span className="hidden 2xl:inline"> · Редактор</span>
             </span>
           </div>
         </div>
@@ -1100,7 +1159,7 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
         <div
           role="toolbar"
           aria-label="Инструменты графического редактирования"
-          className="order-3 sm:order-none w-full sm:w-auto flex items-center gap-1 p-1 rounded-xl bg-neutral-100 dark:bg-[#282B33] overflow-x-auto max-w-full"
+          className="order-3 sm:order-none w-full sm:w-auto min-w-0 flex items-center gap-0.5 p-1 rounded-xl bg-neutral-100 dark:bg-[#282B33] overflow-x-auto max-w-full"
         >
           {TOOLS.map((t) => {
             const Icon = t.icon;
@@ -1109,6 +1168,8 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
               <button
                 key={t.id}
                 type="button"
+                aria-label={t.label}
+                title={withHotkeyTitle(t.label, t.hotkeyId)}
                 onClick={() => {
                   onChangeTool(t.id);
                   if (t.id === 'synthesis' || typeof window === 'undefined' || window.innerWidth >= 640) {
@@ -1117,7 +1178,7 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
                   setErrorMsg(null);
                   setStatusMsg(null);
                 }}
-                className={`min-h-[38px] sm:min-h-[32px] h-9 sm:h-8 px-2.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+                className={`min-h-[38px] sm:min-h-[32px] h-9 sm:h-8 px-2 rounded-lg text-xs font-semibold flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 ${
                   active
                     ? t.danger
                       ? 'bg-red-600 text-white shadow-sm'
@@ -1126,14 +1187,32 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
                 }`}
               >
                 <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>{t.label}</span>
+                {t.shortLabel ? (
+                  <>
+                    <span className="2xl:hidden">{t.shortLabel}</span>
+                    <span className="hidden 2xl:inline">{t.label}</span>
+                  </>
+                ) : (
+                  <span>{t.label}</span>
+                )}
+                <kbd
+                  className={`hidden xl:inline-block px-1 py-0.5 rounded text-[9px] font-mono leading-none ${
+                    active
+                      ? t.danger
+                        ? 'bg-white/25 text-white'
+                        : 'bg-black/15 text-neutral-900'
+                      : 'bg-black/5 dark:bg-white/10 text-neutral-500 dark:text-neutral-400'
+                  }`}
+                >
+                  {t.hotkeyKey}
+                </kbd>
               </button>
             );
           })}
         </div>
 
         {/* Zone 3: Quick Editor Actions (Undo, Redo, Hybrid, Relief) */}
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1 shrink-0">
           <div className="flex items-center gap-1">
             <button
               type="button"
@@ -1141,10 +1220,10 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
               onClick={onUndo}
               aria-label="Отменить"
               title="Отменить последнее действие (Ctrl+Z)"
-              className="h-9 px-2.5 rounded-xl border border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 disabled:opacity-40 flex items-center gap-1 text-xs font-semibold transition-colors whitespace-nowrap"
+              className="h-9 px-2 rounded-xl border border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 disabled:opacity-40 flex items-center gap-1 text-xs font-semibold transition-colors whitespace-nowrap"
             >
               <Undo2 className="w-3.5 h-3.5" aria-hidden="true" />
-              <span className="hidden xl:inline">Отменить</span>
+              <span className="hidden 2xl:inline">Отменить</span>
             </button>
             <button
               type="button"
@@ -1152,18 +1231,18 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
               onClick={onRedo}
               aria-label="Вернуть"
               title="Вернуть отменённое действие (Ctrl+Y / Ctrl+Shift+Z)"
-              className="h-9 px-2.5 rounded-xl border border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 disabled:opacity-40 flex items-center gap-1 text-xs font-semibold transition-colors whitespace-nowrap"
+              className="h-9 px-2 rounded-xl border border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 disabled:opacity-40 flex items-center gap-1 text-xs font-semibold transition-colors whitespace-nowrap"
             >
               <Redo2 className="w-3.5 h-3.5" aria-hidden="true" />
-              <span className="hidden xl:inline">Вернуть</span>
+              <span className="hidden 2xl:inline">Вернуть</span>
             </button>
           </div>
 
           <button
             type="button"
             onClick={() => onChangeMapStyle(mapStyle === 'hybrid' ? 'vector' : 'hybrid')}
-            title="Переключить подложку спутника (Гибрид)"
-            className={`h-9 px-2.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+            title={withHotkeyTitle('Переключить подложку спутника (Гибрид)', 'action-hybrid')}
+            className={`h-9 px-2 rounded-xl border text-xs font-semibold flex items-center gap-1 transition-colors whitespace-nowrap ${
               mapStyle === 'hybrid'
                 ? 'bg-[#FFCC00] text-neutral-950 border-[#E5B800]'
                 : 'border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800'
@@ -1171,13 +1250,16 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
           >
             <Layers2 className="w-3.5 h-3.5" aria-hidden="true" />
             <span className="hidden md:inline">Гибрид</span>
+            <kbd className="hidden xl:inline-block px-1 py-0.5 rounded bg-black/10 dark:bg-white/10 text-[9px] font-mono leading-none">
+              H
+            </kbd>
           </button>
 
           <button
             type="button"
             onClick={onToggleTerrainRelief}
-            title="Показать / скрыть рельеф местности"
-            className={`h-9 px-2.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+            title={withHotkeyTitle('Показать / скрыть рельеф местности', 'action-relief')}
+            className={`h-9 px-2 rounded-xl border text-xs font-semibold flex items-center gap-1 transition-colors whitespace-nowrap ${
               terrainRelief
                 ? 'bg-emerald-600 text-white border-emerald-600'
                 : 'border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800'
@@ -1185,6 +1267,9 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
           >
             <Mountain className="w-3.5 h-3.5" aria-hidden="true" />
             <span className="hidden xl:inline">Рельеф</span>
+            <kbd className="hidden xl:inline-block px-1 py-0.5 rounded bg-black/10 dark:bg-white/15 text-[9px] font-mono leading-none">
+              F
+            </kbd>
           </button>
         </div>
       </header>
@@ -1376,13 +1461,14 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
                 <button
                   type="button"
                   onClick={onToggleMultiSelectMode}
+                  title={withHotkeyTitle('Мультивыделение', 'action-toggle-multi')}
                   className={`h-7 px-2.5 rounded-lg text-[11px] font-bold transition-colors shrink-0 ${
                     multiSelectMode
                       ? 'bg-sky-600 hover:bg-sky-700 text-white'
                       : 'bg-white dark:bg-[#1B1E24] border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-200'
                   }`}
                 >
-                  {multiSelectMode ? 'Вкл' : 'Включить'}
+                  {multiSelectMode ? 'Вкл (X)' : 'Включить (X)'}
                 </button>
               </div>
             )}
@@ -3184,7 +3270,7 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
                   </div>
                 )}
 
-                {/* Road / Railway Elevation Level Control (Shift + +/-) */}
+                {/* Road / Railway Height-Building Option (Constant vs Per-Point Slope/Ramp/Bridge/Tunnel) */}
                 {(() => {
                   const relY = Math.round(sElevY - SERVER_GROUND_Y);
                   const levelText =
@@ -3204,7 +3290,7 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
                     <div className="p-2.5 rounded-xl bg-neutral-50 dark:bg-[#252830] border border-neutral-200/80 dark:border-neutral-700/70 space-y-2">
                       <div className="flex items-center justify-between gap-2 text-xs">
                         <span className="font-semibold text-neutral-700 dark:text-neutral-200">
-                          Высота уровня
+                          Построение по высоте
                         </span>
                         <span
                           className={`font-mono tabular-nums font-bold ${
@@ -3218,14 +3304,58 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
                           Y={Math.round(sElevY)}
                         </span>
                       </div>
+
+                      <div className="grid grid-cols-2 gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setRoadHeightMode('flat')}
+                          title={withHotkeyTitle('Единая высота для всей дороги', 'street-elev-mode')}
+                          className={`h-7 px-2 rounded-lg text-[11px] font-semibold border transition-colors ${
+                            roadHeightMode === 'flat'
+                              ? 'bg-neutral-900 dark:bg-white text-white dark:text-neutral-950 border-neutral-900 dark:border-white'
+                              : 'bg-white dark:bg-[#1B1E24] text-neutral-700 dark:text-neutral-300 border-neutral-200 dark:border-neutral-700'
+                          }`}
+                        >
+                          Единый уровень
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setRoadHeightMode('sloped')}
+                          title={withHotkeyTitle('Каждая точка трассы получает свою высоту (уклон/эстакада)', 'street-elev-mode')}
+                          className={`h-7 px-2 rounded-lg text-[11px] font-semibold border transition-colors ${
+                            roadHeightMode === 'sloped'
+                              ? 'bg-sky-600 text-white border-sky-600'
+                              : 'bg-white dark:bg-[#1B1E24] text-neutral-700 dark:text-neutral-300 border-neutral-200 dark:border-neutral-700'
+                          }`}
+                        >
+                          По высоте (Y)
+                        </button>
+                      </div>
+
                       <div className="text-[11px] font-medium text-neutral-600 dark:text-neutral-300">
                         {levelText}
+                        {roadHeightMode === 'sloped' && (
+                          <span className="block text-[10px] text-sky-700 dark:text-sky-300 mt-0.5">
+                            Меняйте высоту (Shift +/−) между кликами для плавного подъёма, спуска или моста.
+                          </span>
+                        )}
                       </div>
-                      <div className="grid grid-cols-3 gap-1.5">
+
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="number"
+                          min={SERVER_GROUND_Y - 30}
+                          max={SERVER_GROUND_Y + 60}
+                          value={Math.round(sElevY)}
+                          onChange={(e) => applyElev(Number(e.target.value) || SERVER_GROUND_Y)}
+                          aria-label="Высота Y дороги"
+                          className="w-16 h-8 px-2 rounded-lg bg-white dark:bg-[#1B1E24] border border-neutral-200 dark:border-neutral-700 text-xs font-mono tabular-nums text-neutral-900 dark:text-neutral-100"
+                        />
                         <button
                           type="button"
                           onClick={() => applyElev(sElevY - 2)}
-                          className="h-8 rounded-lg bg-white dark:bg-[#1B1E24] border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-xs font-bold text-neutral-800 dark:text-neutral-100 flex items-center justify-center gap-1"
+                          title={withHotkeyTitle('Опустить на 2 м', 'street-elev-down')}
+                          className="flex-1 h-8 rounded-lg bg-white dark:bg-[#1B1E24] border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-xs font-bold text-neutral-800 dark:text-neutral-100 flex items-center justify-center gap-1"
                         >
                           <Minus className="w-3.5 h-3.5" aria-hidden="true" />
                           <span>2 м</span>
@@ -3233,19 +3363,58 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
                         <button
                           type="button"
                           onClick={() => applyElev(SERVER_GROUND_Y)}
-                          className="h-8 rounded-lg bg-white dark:bg-[#1B1E24] border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-[11px] font-semibold text-neutral-800 dark:text-neutral-100"
+                          title={withHotkeyTitle('Сбросить к уровню земли', 'street-elev-ground')}
+                          className="flex-1 h-8 rounded-lg bg-white dark:bg-[#1B1E24] border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-[11px] font-semibold text-neutral-800 dark:text-neutral-100"
                         >
                           Земля (0)
                         </button>
                         <button
                           type="button"
                           onClick={() => applyElev(sElevY + 2)}
-                          className="h-8 rounded-lg bg-white dark:bg-[#1B1E24] border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-xs font-bold text-neutral-800 dark:text-neutral-100 flex items-center justify-center gap-1"
+                          title={withHotkeyTitle('Поднять на 2 м', 'street-elev-up')}
+                          className="flex-1 h-8 rounded-lg bg-white dark:bg-[#1B1E24] border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-xs font-bold text-neutral-800 dark:text-neutral-100 flex items-center justify-center gap-1"
                         >
                           <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                           <span>2 м</span>
                         </button>
                       </div>
+
+                      <div className="grid grid-cols-4 gap-1">
+                        {(
+                          [
+                            { label: '−6 м', val: SERVER_GROUND_Y - 6 },
+                            { label: '0 м', val: SERVER_GROUND_Y },
+                            { label: '+6 м', val: SERVER_GROUND_Y + 6 },
+                            { label: '+12 м', val: SERVER_GROUND_Y + 12 },
+                          ] as const
+                        ).map((preset) => (
+                          <button
+                            key={preset.label}
+                            type="button"
+                            onClick={() => applyElev(preset.val)}
+                            className={`h-6 rounded-md text-[10px] font-mono font-bold border transition-colors ${
+                              Math.round(sElevY) === preset.val
+                                ? 'bg-amber-400 text-neutral-950 border-amber-500'
+                                : 'bg-white dark:bg-[#1B1E24] text-neutral-600 dark:text-neutral-300 border-neutral-200 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800'
+                            }`}
+                          >
+                            {preset.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      {!sId && roadHeightMode === 'sloped' && draftStreetPoints3D && draftStreetPoints3D.length > 0 && (
+                        <div className="pt-1 border-t border-neutral-200/70 dark:border-neutral-700/60 flex flex-wrap gap-1">
+                          {draftStreetPoints3D.slice(-8).map((pt, i) => (
+                            <span
+                              key={`${pt.x}-${pt.z}-${i}`}
+                              className="px-1.5 py-0.5 rounded bg-sky-100 dark:bg-sky-950/60 text-[10px] font-mono font-semibold text-sky-800 dark:text-sky-200"
+                            >
+                              #{Math.max(1, draftStreetPoints3D.length - 8 + i + 1)}: Y={Math.round(pt.y)}
+                            </span>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   );
                 })()}
@@ -3904,6 +4073,7 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
                 <button
                   type="button"
                   onClick={onExportJson}
+                  title={withHotkeyTitle('Экспорт JSON', 'action-export')}
                   className="h-8 px-2.5 rounded-lg bg-neutral-100 dark:bg-[#2A2D36] hover:bg-neutral-200 dark:hover:bg-[#353945] text-xs font-medium text-neutral-800 dark:text-neutral-200 inline-flex items-center gap-1 transition-colors whitespace-nowrap"
                 >
                   <Download className="w-3.5 h-3.5" aria-hidden="true" />
@@ -3919,6 +4089,7 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
               <button
                 type="button"
                 onClick={onResetAllEdits}
+                title="Сбросить все пользовательские правки"
                 className="h-8 px-2.5 rounded-lg text-xs font-medium text-neutral-500 hover:text-red-600 dark:text-neutral-400 dark:hover:text-red-400 inline-flex items-center gap-1 transition-colors whitespace-nowrap"
               >
                 <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
@@ -3932,6 +4103,7 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
         <button
           type="button"
           onClick={() => setDrawerOpen((o) => !o)}
+          title={withHotkeyTitle(drawerOpen ? 'Свернуть инспектор' : 'Развернуть инспектор', 'action-toggle-drawer')}
           aria-label={drawerOpen ? 'Свернуть инспектор' : 'Развернуть инспектор'}
           className="hidden sm:flex self-start mt-4 -ml-px h-10 w-6 rounded-r-xl bg-white/95 dark:bg-[#1E2027]/95 border border-l-0 border-neutral-200/90 dark:border-neutral-700/80 shadow-md items-center justify-center text-neutral-600 dark:text-neutral-300 hover:text-neutral-950 dark:hover:text-white transition-colors"
         >
