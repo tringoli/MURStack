@@ -3,6 +3,9 @@ name: Deploy MURMaps to GitHub Pages
 on:
   push:
     branches: ['main']
+    paths:
+      - 'MURMaps/**'
+      - '.github/workflows/murmaps-deploy-pages.yml'
   workflow_dispatch:
 
 permissions:
@@ -17,6 +20,9 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: MURMaps
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -26,6 +32,7 @@ jobs:
         with:
           node-version: 22
           cache: 'npm'
+          cache-dependency-path: MURMaps/package-lock.json
 
       - name: Install dependencies
         run: npm ci
@@ -52,7 +59,7 @@ jobs:
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          path: ./dist
+          path: MURMaps/dist
 
   deploy:
     environment:
