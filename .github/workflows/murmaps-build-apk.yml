@@ -1,18 +1,14 @@
 name: Build MURMaps Android APK
 
 on:
-  push:
-    branches: ['main']
-    paths:
-      - 'src/**'
-      - 'public/**'
-      - 'data/**'
-      - 'index.html'
-      - 'package.json'
-      - 'vite.config.ts'
-      - 'capacitor.config.json'
-      - '.github/workflows/build-apk.yml'
+  release:
+    types: [published]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to attach APK to (e.g. murmaps-v1.0.0)'
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -20,6 +16,9 @@ permissions:
 jobs:
   build-apk:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: MURMaps
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -29,6 +28,7 @@ jobs:
         with:
           node-version: 22
           cache: 'npm'
+          cache-dependency-path: MURMaps/package-lock.json
 
       - name: Setup Java 21
         uses: actions/setup-java@v4
@@ -65,7 +65,7 @@ jobs:
       - name: Configure MURMaps launcher name and icons
         run: |
           python3 - <<'PY'
-          import os, re, xml.etree.ElementTree as ET
+          import os, re
           strings_path = 'android/app/src/main/res/values/strings.xml'
           if os.path.exists(strings_path):
               with open(strings_path, 'r', encoding='utf-8') as f:
@@ -87,7 +87,7 @@ jobs:
           npx cap sync android
 
       - name: Build Android APK (Debug signed for direct install)
-        working-directory: android
+        working-directory: MURMaps/android
         run: ./gradlew assembleDebug --no-daemon
 
       - name: Prepare MURMaps.apk
@@ -100,7 +100,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: MURMaps-APK
-          path: apk-out/MURMaps.apk
+          path: MURMaps/apk-out/MURMaps.apk
           retention-days: 90
 
       - name: Publish MURMaps.apk to GitHub Release
@@ -111,5 +111,5 @@ jobs:
           body: |
             Актуальная мобильная сборка **MURMaps** для Android.
             Скачайте `MURMaps.apk` и установите на устройство (разрешите установку из неизвестных источников при первом запуске).
-          files: apk-out/MURMaps.apk
+          files: MURMaps/apk-out/MURMaps.apk
           make_latest: 'true'
