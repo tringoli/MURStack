@@ -40,7 +40,7 @@ jobs:
           packages: platform-tools
 
       - name: Install web dependencies
-        run: npm ci
+        run: npm install
 
       - name: Build MURMaps web bundle for Android
         env:
