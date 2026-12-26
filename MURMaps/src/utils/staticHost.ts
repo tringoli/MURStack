@@ -9,6 +9,9 @@ import type { MapEditsPayload } from '../types/map';
 const STATIC_HOST_RE = /\.github\.io$/i;
 
 export const GITHUB_RAW_EDITS_URL =
+  'https://raw.githubusercontent.com/tringoli/MURStack/main/MURMaps/data/murs-edits.json';
+
+export const GITHUB_RAW_EDITS_LEGACY_URL =
   'https://raw.githubusercontent.com/tringoli/MURStack/main/data/murs-edits.json';
 
 let apiUnavailableDetected = false;
@@ -120,8 +123,8 @@ async function fetchJsonCandidate(url: string, timeoutMs = 6000): Promise<MapEdi
  * Loads the most up-to-date map save from:
  * 1. Local Express backend (`/api/edits`) when available.
  * 2. Bundled static save (`./data/murs-edits.json`) shipped with GitHub Pages / APK.
- * 3. Live repository save (`raw.githubusercontent.com/tringoli/MURStack/main/data/murs-edits.json`)
- *    so commits updating `data/murs-edits.json` sync immediately to Pages and Android APK.
+ * 3. Live repository save (`raw.githubusercontent.com/tringoli/MURStack/main/MURMaps/data/murs-edits.json`)
+ *    so commits updating `MURMaps/data/murs-edits.json` sync immediately to Pages and Android APK.
  */
 export async function loadRepositoryEdits(): Promise<MapEditsPayload | null> {
   let best: MapEditsPayload | null = null;
@@ -135,7 +138,7 @@ export async function loadRepositoryEdits(): Promise<MapEditsPayload | null> {
 
   const staticCandidates = [
     resolvePublicAssetUrl('data/murs-edits.json'),
-    ...(isStaticHostMode() ? [GITHUB_RAW_EDITS_URL] : []),
+    ...(isStaticHostMode() ? [GITHUB_RAW_EDITS_URL, GITHUB_RAW_EDITS_LEGACY_URL] : []),
   ];
 
   const results = await Promise.all(staticCandidates.map((url) => fetchJsonCandidate(url)));

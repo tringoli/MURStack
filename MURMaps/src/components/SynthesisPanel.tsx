@@ -351,7 +351,7 @@ export const SynthesisPanel: React.FC<SynthesisPanelProps> = ({
               ? `Проложено ${magicStatus.routesTracedFromRails} из ${magicStatus.totalRoutes} маршрутов блок-в-блок по кривым MAGIC API со сглаживанием и учётом высот.`
               : magicStatus.diagnostic
               ? magicStatus.diagnostic
-              : 'Источник MAGIC API: map.murs-mc.ru:8088/api/rails?dimension=0. Обновите пути для трассировки блок-в-блок или загрузите JSON кривых.'}
+              : 'Источник MAGIC 1.7.1: http://murs-mc.ru:8088/ (трассировки и реальное движение ОТ).'}
           </p>
 
           <div className="flex items-center gap-1.5">

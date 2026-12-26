@@ -1,4 +1,4 @@
-import type { DepartureInfo, MtrRoute } from '../types/map';
+import type { ComputedRoute, DepartureInfo, MtrRoute, TransportKind } from '../types/map';
 
 export const DAY_MS = 86_400_000;
 
@@ -256,4 +256,92 @@ export function parseLocalTimeInputToEpochMs(timeHHMM: string, referenceNowMs = 
   const d = new Date(referenceNowMs);
   d.setHours(hours, minutes, 0, 0);
   return d.getTime();
+}
+
+export interface ActiveRouteVehicleFilter {
+  /** Normalized route IDs (uppercase, stripped leading zeroes) used by the active route */
+  routeIds: Set<string>;
+  /** `${kind}:${normalizedNumber}` pairs for fallback matching when IDs differ across feeds */
+  kindNumbers: Set<string>;
+  /** True when the active route has at least one transit leg */
+  hasTransitLegs: boolean;
+}
+
+const normalizeFilterRouteId = (id: string): string =>
+  id.trim().toUpperCase().replace(/^0+/, '') || '0';
+
+const normalizeFilterNumber = (num: string | undefined | null): string =>
+  (num ?? '').trim().toUpperCase();
+
+/**
+ * Builds a fast lookup filter of all transit lines used in `activeRoute`.
+ * Returns `null` when no route is active (all vehicles visible).
+ */
+export function buildActiveRouteFilter(
+  activeRoute: ComputedRoute | null | undefined,
+  allRoutes?: MtrRoute[]
+): ActiveRouteVehicleFilter | null {
+  if (!activeRoute) return null;
+
+  const routeIds = new Set<string>();
+  const kindNumbers = new Set<string>();
+  let hasTransitLegs = false;
+
+  const routesById = new Map<string, MtrRoute>();
+  if (allRoutes) {
+    for (const r of allRoutes) {
+      routesById.set(normalizeFilterRouteId(r.id), r);
+    }
+  }
+
+  for (const leg of activeRoute.legs) {
+    if (leg.type !== 'transit') continue;
+    hasTransitLegs = true;
+
+    if (leg.routeId) {
+      const normId = normalizeFilterRouteId(leg.routeId);
+      routeIds.add(normId);
+      const matched = routesById.get(normId);
+      if (matched) {
+        const num = normalizeFilterNumber(matched.number);
+        if (num) kindNumbers.add(`${matched.kind}:${num}`);
+      }
+    }
+
+    if (leg.routeNumber && leg.transportKind) {
+      const num = normalizeFilterNumber(leg.routeNumber);
+      if (num) {
+        kindNumbers.add(`${leg.transportKind}:${num}`);
+      }
+    }
+  }
+
+  return { routeIds, kindNumbers, hasTransitLegs };
+}
+
+/**
+ * Checks whether a live or scheduled vehicle belongs to a route used by `activeRoute`.
+ * Returns `true` when `filter` is `null` (no route active).
+ * Returns `false` for all vehicles when an active route is walk/auto/sim-only.
+ */
+export function doesVehicleMatchActiveRoute(
+  filter: ActiveRouteVehicleFilter | null,
+  routeId: string | undefined | null,
+  routeKind?: TransportKind | null,
+  routeNumber?: string | undefined | null
+): boolean {
+  if (!filter) return true;
+  if (!filter.hasTransitLegs) return false;
+
+  if (routeId) {
+    const normId = normalizeFilterRouteId(routeId);
+    if (filter.routeIds.has(normId)) return true;
+  }
+
+  if (routeKind && routeNumber) {
+    const num = normalizeFilterNumber(routeNumber);
+    if (num && filter.kindNumbers.has(`${routeKind}:${num}`)) return true;
+  }
+
+  return false;
 }

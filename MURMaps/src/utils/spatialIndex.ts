@@ -24,6 +24,12 @@ import {
   type BuildingRenderSlicePlan,
   type WingVolumeRef,
 } from './buildingRenderSort';
+import {
+  buildMergedTransitCorridors,
+  type MergedTransitCorridor,
+} from './routeSimplification';
+
+export type { MergedTransitCorridor };
 
 export interface WorldAABB {
   minX: number;
@@ -897,6 +903,8 @@ export function buildStreetSpatialIndex(streets: StreetSegment[]): UniformGridIn
 export function buildRouteSpatialIndex(routes: MtrRoute[]): {
   sortedRoutes: IndexedRoute[];
   routeIndex: UniformGridIndex<IndexedRoute>;
+  mergedCorridors: MergedTransitCorridor[];
+  mergedIndex: UniformGridIndex<MergedTransitCorridor>;
 } {
   const rank = (k: MtrRoute['kind']) =>
     k === 'metro'
@@ -980,7 +988,15 @@ export function buildRouteSpatialIndex(routes: MtrRoute[]): {
   }
 
   list.sort((a, b) => a.rank - b.rank);
-  return { sortedRoutes: list, routeIndex };
+
+  const mergedCorridors = buildMergedTransitCorridors(list);
+  const mergedIndex = new UniformGridIndex<MergedTransitCorridor>(512);
+  for (let i = 0; i < mergedCorridors.length; i++) {
+    const corridor = mergedCorridors[i];
+    mergedIndex.insert(corridor, corridor.aabb);
+  }
+
+  return { sortedRoutes: list, routeIndex, mergedCorridors, mergedIndex };
 }
 
 export function buildStationSpatialIndex(stations: MtrStation[]): {

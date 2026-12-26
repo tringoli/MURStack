@@ -82,7 +82,9 @@ import {
   type IndexedLand,
   type IndexedRoute,
   type IndexedStreet,
+  type MergedTransitCorridor,
 } from '../utils/spatialIndex';
+import { getTransitRouteLod } from '../utils/routeSimplification';
 import {
   getBuildingWings,
   insertBuildingWingVertex,
@@ -95,7 +97,21 @@ import {
   rotateBuilding,
 } from '../utils/buildingOps';
 import { computePolygonArea } from '../utils/urbanSynthesizer';
-import { computeActiveVehiclesOnRoute } from '../utils/scheduleSync';
+import {
+  buildActiveRouteFilter,
+  computeActiveVehiclesOnRoute,
+  doesVehicleMatchActiveRoute,
+} from '../utils/scheduleSync';
+import {
+  interpolateMagicVehiclePosition,
+  normalizeMagicId,
+  type MagicVehicleLive,
+} from '../utils/magicTracks';
+import { sliceRealRouteTrackForLeg } from '../utils/routing';
+import {
+  advanceMultiTouchOnPointerEnd,
+  MULTI_TOUCH_SUPPRESS_MS,
+} from '../utils/touchGesture';
 import {
   buildStationCombinedModesMap,
   drawTransitStopSymbolOnCanvas,
@@ -135,6 +151,7 @@ interface MapCanvas3DProps {
   pois?: MapPoi[];
   places?: MapPlaceLabel[];
   departuresMap?: Map<string, DepartureInfo>;
+  magicVehicles?: MagicVehicleLive[];
   serverClockOffsetMs?: number;
   activeRoute: ComputedRoute | null;
   pointA: RouteEndpoint | null;
@@ -626,6 +643,7 @@ export const MapCanvas3D: React.FC<MapCanvas3DProps> = ({
   pois = [],
   places = [],
   departuresMap,
+  magicVehicles = [],
   serverClockOffsetMs = 0,
   activeRoute,
   pointA,
@@ -720,6 +738,7 @@ export const MapCanvas3D: React.FC<MapCanvas3DProps> = ({
   const visibleLandsBuf = useRef<IndexedLand[]>([]);
   const visibleStreetsBuf = useRef<IndexedStreet[]>([]);
   const visibleRoutesBuf = useRef<IndexedRoute[]>([]);
+  const visibleMergedRoutesBuf = useRef<MergedTransitCorridor[]>([]);
   const visibleWingsBuf = useRef<IndexedBuildingWing[]>([]);
   const shadowWingsBuf = useRef<IndexedBuildingWing[]>([]);
   const localShadowCastersBuf = useRef<IndexedBuildingWing[]>([]);
@@ -737,6 +756,34 @@ export const MapCanvas3D: React.FC<MapCanvas3DProps> = ({
   const isInteractingRef = useRef<boolean>(false);
   const interactionTimerRef = useRef<number | null>(null);
   const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const hadMultiTouchRef = useRef<boolean>(false);
+  const lastMultiTouchEndMsRef = useRef<number>(0);
+  const magicVehicleSmoothRef = useRef<
+    Map<
+      string,
+      {
+        prev: { x: number; y: number; z: number; angle?: number };
+        target: MagicVehicleLive;
+        receivedAtMs: number;
+      }
+    >
+  >(new Map());
+  const safeSetPointerCapture = (target: HTMLCanvasElement, pointerId: number) => {
+    try {
+      target.setPointerCapture(pointerId);
+    } catch {
+      // Synthetic or cancelled pointer IDs may not be capturable
+    }
+  };
+  const safeReleasePointerCapture = (target: HTMLCanvasElement, pointerId: number) => {
+    try {
+      if (target.hasPointerCapture(pointerId)) {
+        target.releasePointerCapture(pointerId);
+      }
+    } catch {
+      // Already released or unsupported synthetic pointer
+    }
+  };
   const camAnimRef = useRef<{ rafId: number | null }>({ rafId: null });
   const wheelAnimRef = useRef<{
     rafId: number | null;
@@ -782,6 +829,7 @@ export const MapCanvas3D: React.FC<MapCanvas3DProps> = ({
     pois,
     places,
     departuresMap,
+    magicVehicles,
     serverClockOffsetMs,
     activeRoute,
     pointA,
@@ -837,6 +885,7 @@ export const MapCanvas3D: React.FC<MapCanvas3DProps> = ({
     pois,
     places,
     departuresMap,
+    magicVehicles,
     serverClockOffsetMs,
     activeRoute,
     pointA,
@@ -879,6 +928,17 @@ export const MapCanvas3D: React.FC<MapCanvas3DProps> = ({
   const hoveredStreetIdRef = useRef<string | null>(null);
   const hoveredLandIdRef = useRef<string | null>(null);
   const hoveredStationIdRef = useRef<string | null>(null);
+  const hoveredVehicleIdRef = useRef<string | null>(null);
+  const renderedVehicleHitsRef = useRef<
+    Array<{
+      sx: number;
+      sy: number;
+      r: number;
+      route: MtrRoute;
+      vehicleId: string;
+      isLive: boolean;
+    }>
+  >([]);
   const hoveredPoiIdRef = useRef<string | null>(null);
   const hoveredPlaceIdRef = useRef<string | null>(null);
   const renderedPlaceHitsRef = useRef<
@@ -2536,8 +2596,12 @@ export const MapCanvas3D: React.FC<MapCanvas3DProps> = ({
       }
 
       if (st.layers.mtrLines) {
-        // Keep full smoothed route geometry at all city/quarter/micro zooms; only simplify at macro regional scale
-        const useCoarseRoutes = cam.zoom < 0.08;
+        // Multi-scale transit line LOD:
+        // - Far & medium zoom: merged single-line corridors (RDP-simplified) so twin tracks don't double up.
+        // - Close zoom: exact individual MAGIC 1.7.1 directional tracks with smooth crossfade.
+        const routeLod = getTransitRouteLod(cam.zoom);
+        const selectedRouteId =
+          st.selectedEntity?.type === 'route' ? st.selectedEntity.data.id : null;
         const routeClipPad = 64;
         const rMinX = -routeClipPad;
         const rMinY = -routeClipPad;
@@ -2589,83 +2653,86 @@ export const MapCanvas3D: React.FC<MapCanvas3DProps> = ({
           return hasSegment;
         };
 
-        for (let r = 0; r < visibleRoutes.length; r++) {
-          const item = visibleRoutes[r];
-          const route = item.route;
-          if (st.layers.metroOnly && route.kind !== 'metro') continue;
-
-          const isMetro = route.kind === 'metro';
-          const isTram = route.kind === 'tram';
-          const isRail = route.kind === 'rail';
-          const isCable = route.kind === 'cable';
-          const isBoat = route.kind === 'boat';
-          const isPlane = route.kind === 'plane';
-          const isMajorTransit = isMetro || isRail || isCable || isBoat || isPlane;
-          const isSelectedRoute =
-            st.selectedEntity?.type === 'route' && st.selectedEntity.data.id === route.id;
-          const routeAnim = elementAnimator.getProgress(`route:${route.id}`, now, isSelectedRoute);
-          const transitFadeAlpha = (isMajorTransit ? 1 : lod.opacity.surfaceTransit) * routeAnim;
-          if (transitFadeAlpha <= 0.02) {
-            continue;
-          }
-
-          const pts = useCoarseRoutes ? item.coarsePts3D : item.offsetPts3D;
-          const isUnderground = useElevY && item.avgY < SERVER_GROUND_Y - 7;
-          const isElevated = useElevY && item.avgY > SERVER_GROUND_Y + 5;
-
-          if (isElevated && !isPlane && !isInteracting) {
-            if (traceClippedRoutePath(pts, true)) {
-              ctx.strokeStyle = isDark ? 'rgba(0,0,0,0.35)' : 'rgba(30,41,59,0.16)';
-              ctx.lineWidth = 2.2;
-              ctx.stroke();
-            }
-
-            ctx.strokeStyle = isDark ? 'rgba(148,163,184,0.38)' : 'rgba(71,85,105,0.32)';
-            ctx.lineWidth = 1.2;
-            ctx.beginPath();
-            const pylonStep = Math.max(2, Math.floor(pts.length / 8));
-            for (let i = 0; i < pts.length; i += pylonStep) {
-              const elev = Math.max(-22, Math.min(82, pts[i].y - SERVER_GROUND_Y));
-              if (elev < 5) continue;
-              const gp = proj(pts[i].x, pts[i].z, 0);
-              if (gp.sx < rMinX || gp.sx > rMaxX || gp.sy < rMinY || gp.sy > rMaxY) continue;
-              const tp = proj(pts[i].x, pts[i].z, elev);
-              ctx.moveTo(gp.sx, gp.sy);
-              ctx.lineTo(tp.sx, tp.sy);
-            }
+        const drawElevatedSupports = (pts: WorldPoint3D[]) => {
+          if (traceClippedRoutePath(pts, true)) {
+            ctx.strokeStyle = isDark ? 'rgba(0,0,0,0.35)' : 'rgba(30,41,59,0.16)';
+            ctx.lineWidth = 2.2;
             ctx.stroke();
           }
 
-          if (!traceClippedRoutePath(pts, false)) continue;
+          ctx.strokeStyle = isDark ? 'rgba(148,163,184,0.38)' : 'rgba(71,85,105,0.32)';
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          const pylonStep = Math.max(2, Math.floor(pts.length / 8));
+          for (let i = 0; i < pts.length; i += pylonStep) {
+            const elev = Math.max(-22, Math.min(82, pts[i].y - SERVER_GROUND_Y));
+            if (elev < 5) continue;
+            const gp = proj(pts[i].x, pts[i].z, 0);
+            if (gp.sx < rMinX || gp.sx > rMaxX || gp.sy < rMinY || gp.sy > rMaxY) continue;
+            const tp = proj(pts[i].x, pts[i].z, elev);
+            ctx.moveTo(gp.sx, gp.sy);
+            ctx.lineTo(tp.sx, tp.sy);
+          }
+          ctx.stroke();
+        };
+
+        const strokeRouteStyle = (
+          pts: WorldPoint3D[],
+          kind: MtrRoute['kind'],
+          color: string,
+          snappedToStreets: boolean,
+          avgY: number,
+          alphaMul: number,
+          isMerged: boolean
+        ) => {
+          const isMetro = kind === 'metro';
+          const isTram = kind === 'tram';
+          const isRail = kind === 'rail';
+          const isCable = kind === 'cable';
+          const isBoat = kind === 'boat';
+          const isPlane = kind === 'plane';
+          const isUnderground = useElevY && avgY < SERVER_GROUND_Y - 7;
+          const isElevated = useElevY && avgY > SERVER_GROUND_Y + 5;
+
+          if (isElevated && !isPlane && !isInteracting && alphaMul >= 0.4) {
+            drawElevatedSupports(pts);
+          }
+
+          if (!traceClippedRoutePath(pts, false)) return;
           ctx.lineCap = 'round';
           ctx.lineJoin = 'round';
 
-          if (isSelectedRoute) {
+          if (isMetro) {
             ctx.save();
-            ctx.strokeStyle = '#FFCC00';
-            ctx.lineWidth = Math.max(9, cam.zoom * 12 + 5);
-            ctx.stroke();
-            ctx.strokeStyle = route.color;
-            ctx.lineWidth = Math.max(4.5, cam.zoom * 7 + 2.5);
-            ctx.stroke();
-            ctx.restore();
-          } else if (isMetro) {
-            ctx.save();
-            ctx.globalAlpha = (isUnderground ? 0.72 : 1) * routeAnim;
+            ctx.globalAlpha = (isUnderground ? 0.78 : 1) * alphaMul;
             if (isUnderground) {
-              ctx.setLineDash([10, 5]);
+              ctx.setLineDash(isMerged ? [12, 6] : [10, 5]);
             }
             ctx.strokeStyle = isDark ? 'rgba(20,22,28,0.85)' : 'rgba(255,255,255,0.92)';
-            ctx.lineWidth = Math.max(5, Math.min(8, cam.zoom * 10 + 3));
+            ctx.lineWidth = isMerged
+              ? Math.max(5.5, Math.min(8.5, cam.zoom * 10 + 3.4))
+              : Math.max(5, Math.min(8, cam.zoom * 10 + 3));
             ctx.stroke();
-            ctx.strokeStyle = route.color;
-            ctx.lineWidth = Math.max(3, Math.min(5.5, cam.zoom * 7 + 1.8));
+            ctx.strokeStyle = color;
+            ctx.lineWidth = isMerged
+              ? Math.max(3.4, Math.min(5.8, cam.zoom * 7 + 2.2))
+              : Math.max(3, Math.min(5.5, cam.zoom * 7 + 1.8));
             ctx.stroke();
             ctx.restore();
           } else {
             ctx.save();
-            ctx.strokeStyle = route.color;
-            const baseLineAlpha = route.snappedToStreets
+            ctx.strokeStyle = color;
+            const baseLineAlpha = isMerged
+              ? snappedToStreets
+                ? isTram || isCable
+                  ? 0.9
+                  : 0.8
+                : isTram || isCable
+                ? 0.76
+                : isRail || isBoat
+                ? 0.74
+                : 0.54
+              : snappedToStreets
               ? isTram || isCable
                 ? 0.88
                 : 0.72
@@ -2674,20 +2741,138 @@ export const MapCanvas3D: React.FC<MapCanvas3DProps> = ({
               : isRail || isBoat
               ? 0.62
               : 0.42;
-            ctx.globalAlpha = baseLineAlpha * transitFadeAlpha;
-            ctx.lineWidth =
-              lod.tier === 'regional' && isRail
-                ? 2.2
-                : route.snappedToStreets
-                ? isTram
-                  ? 2.8
-                  : 2.2
-                : isCable
-                ? 2.6
-                : isRail
+            ctx.globalAlpha = baseLineAlpha * alphaMul;
+            ctx.lineWidth = isMerged
+              ? routeLod.useFarSimplified && isRail
                 ? 2.4
-                : 1.7;
-            if (isRail || isBoat || isPlane) ctx.setLineDash(isPlane ? [4, 6] : [7, 4]);
+                : snappedToStreets
+                ? isTram
+                  ? 3.0
+                  : 2.3
+                : isCable
+                ? 2.8
+                : isRail
+                ? 2.6
+                : 1.9
+              : lod.tier === 'regional' && isRail
+              ? 2.2
+              : snappedToStreets
+              ? isTram
+                ? 2.8
+                : 2.2
+              : isCable
+              ? 2.6
+              : isRail
+              ? 2.4
+              : 1.7;
+            if (isRail || isBoat || isPlane) {
+              ctx.setLineDash(isPlane ? [4, 6] : isMerged ? [8, 4] : [7, 4]);
+            }
+            ctx.stroke();
+            ctx.restore();
+          }
+        };
+
+        // Pass 5a: Merged single-line corridors (far & medium zoom, fading out on close zoom)
+        const mergedIndex = st.routeIndices?.mergedIndex;
+        const effectiveDetailAlpha = mergedIndex ? routeLod.detailAlpha : 1;
+        if (mergedIndex && routeLod.mergedAlpha > 0.02) {
+          const visibleMerged = mergedIndex.queryAABB(
+            viewBounds,
+            visibleMergedRoutesBuf.current
+          );
+          if (visibleMerged.length > 1) {
+            visibleMerged.sort((a, b) => a.rank - b.rank);
+          }
+
+          for (let m = 0; m < visibleMerged.length; m++) {
+            const corridor = visibleMerged[m];
+            if (st.layers.metroOnly && corridor.kind !== 'metro') continue;
+            // Suppress merged corridor when one of its exact routes is selected so it draws sharply on top.
+            if (selectedRouteId !== null && corridor.routeIds.includes(selectedRouteId)) {
+              continue;
+            }
+
+            const isMajorTransit =
+              corridor.kind === 'metro' ||
+              corridor.kind === 'rail' ||
+              corridor.kind === 'cable' ||
+              corridor.kind === 'boat' ||
+              corridor.kind === 'plane';
+            const routeAnim = elementAnimator.getProgress(
+              `route:${corridor.primaryRoute.id}`,
+              now,
+              false
+            );
+            const alphaMul =
+              (isMajorTransit ? 1 : lod.opacity.surfaceTransit) * routeAnim * routeLod.mergedAlpha;
+            if (alphaMul <= 0.02) continue;
+
+            const pts = routeLod.useFarSimplified ? corridor.farPts3D : corridor.midPts3D;
+            strokeRouteStyle(
+              pts,
+              corridor.kind,
+              corridor.color,
+              corridor.snappedToStreets,
+              corridor.avgY,
+              alphaMul,
+              true
+            );
+          }
+        }
+
+        // Pass 5b: Exact individual directional tracks (close zoom + crossfade)
+        let selectedRouteItem: IndexedRoute | null = null;
+        for (let r = 0; r < visibleRoutes.length; r++) {
+          const item = visibleRoutes[r];
+          const route = item.route;
+          if (st.layers.metroOnly && route.kind !== 'metro') continue;
+
+          if (selectedRouteId !== null && route.id === selectedRouteId) {
+            selectedRouteItem = item;
+            continue;
+          }
+          if (effectiveDetailAlpha <= 0.02) continue;
+
+          const isMajorTransit =
+            route.kind === 'metro' ||
+            route.kind === 'rail' ||
+            route.kind === 'cable' ||
+            route.kind === 'boat' ||
+            route.kind === 'plane';
+          const routeAnim = elementAnimator.getProgress(`route:${route.id}`, now, false);
+          const alphaMul =
+            (isMajorTransit ? 1 : lod.opacity.surfaceTransit) * routeAnim * effectiveDetailAlpha;
+          if (alphaMul <= 0.02) continue;
+
+          strokeRouteStyle(
+            item.offsetPts3D,
+            route.kind,
+            route.color,
+            Boolean(route.snappedToStreets),
+            item.avgY,
+            alphaMul,
+            false
+          );
+        }
+
+        // Pass 5c: Always render the selected route sharply on top at full fidelity
+        if (selectedRouteItem) {
+          const selRoute = selectedRouteItem.route;
+          const pts = selectedRouteItem.offsetPts3D;
+          const isElevated = useElevY && selectedRouteItem.avgY > SERVER_GROUND_Y + 5;
+          if (isElevated && selRoute.kind !== 'plane' && !isInteracting) {
+            drawElevatedSupports(pts);
+          }
+          if (traceClippedRoutePath(pts, false)) {
+            ctx.save();
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+            ctx.strokeStyle = '#FFCC00';
+            ctx.lineWidth = Math.max(9, cam.zoom * 12 + 5);
+            ctx.stroke();
+            ctx.strokeStyle = selRoute.color;
+            ctx.lineWidth = Math.max(4.5, cam.zoom * 7 + 2.5);
             ctx.stroke();
             ctx.restore();
           }
@@ -3751,14 +3936,33 @@ export const MapCanvas3D: React.FC<MapCanvas3DProps> = ({
         }
       }
 
-      // 7. Active Computed Route Polyline
+      // 7. Active Computed Route Polyline (always prefer real MAGIC/core-rails trace; fall back to simplified leg.points)
       if (st.activeRoute) {
+        const activeRouteByNormId = new Map<string, MtrRoute>();
+        for (let i = 0; i < st.routes.length; i++) {
+          activeRouteByNormId.set(normalizeMagicId(st.routes[i].id), st.routes[i]);
+        }
         for (let l = 0; l < st.activeRoute.legs.length; l++) {
           const leg = st.activeRoute.legs[l];
-          if (leg.points.length < 2) continue;
+          let drawPts = leg.points;
+          if (leg.type === 'transit' && leg.routeId && leg.points.length >= 2) {
+            const rt = activeRouteByNormId.get(normalizeMagicId(leg.routeId));
+            if (
+              rt &&
+              rt.tracedPath &&
+              rt.tracedPath.length > 2 &&
+              leg.points.length <= Math.max(2, (leg.stopsCount ?? 1) + 1)
+            ) {
+              const upgraded = sliceRealRouteTrackForLeg(rt, leg.points);
+              if (upgraded && upgraded.points.length >= 2) {
+                drawPts = upgraded.points;
+              }
+            }
+          }
+          if (drawPts.length < 2) continue;
           ctx.beginPath();
-          for (let idx = 0; idx < leg.points.length; idx++) {
-            const p = proj(leg.points[idx].x, leg.points[idx].z, is3D ? 2 : 0);
+          for (let idx = 0; idx < drawPts.length; idx++) {
+            const p = proj(drawPts[idx].x, drawPts[idx].z, is3D ? 2 : 0);
             if (idx === 0) ctx.moveTo(p.sx, p.sy);
             else ctx.lineTo(p.sx, p.sy);
           }
@@ -3799,23 +4003,200 @@ export const MapCanvas3D: React.FC<MapCanvas3DProps> = ({
         }
       }
 
-      // 8. Live Public Transit Vehicles Synchronized with Real MTR Schedule & Local Clock
+      // 8. Live Public Transit Vehicles (MAGIC 1.7.1 real-time positions + MTR Schedule fallback)
+      if (!isInteracting) {
+        renderedVehicleHitsRef.current.length = 0;
+      }
       if (st.layers.mtrLines && st.layers.liveVehicles && lod.opacity.vehicles > 0.02 && !isInteracting) {
         const syncedNowEpochMs = Date.now() + (st.serverClockOffsetMs ?? 0);
         const showDetailedIcons = cam.zoom >= 0.34;
+        const activeRouteVehFilter = buildActiveRouteFilter(st.activeRoute, st.routes);
+        const hoveredVehId = hoveredVehicleIdRef.current;
         let drawnVehicles = 0;
 
+        // Global route lookup so every live vehicle resolves to its clickable MtrRoute
+        const routeByNormId = new Map<string, MtrRoute>();
+        const routeByNumber = new Map<string, MtrRoute>();
+        for (let i = 0; i < st.routes.length; i++) {
+          const rt = st.routes[i];
+          routeByNormId.set(normalizeMagicId(rt.id), rt);
+          if (rt.number) {
+            routeByNumber.set(rt.number.trim().toLowerCase(), rt);
+          }
+        }
+
+        // Track routes that already have real-time MAGIC 1.7.1 vehicle telemetry
+        const liveMagicRouteIds = new Set<string>();
+        const liveMagicVehicles = st.magicVehicles;
+        if (liveMagicVehicles && liveMagicVehicles.length > 0) {
+          // Update smoothing snapshot cache (use wall-clock Date.now() to match updatedAtMs)
+          const wallNowMs = Date.now();
+          const smoothMap = magicVehicleSmoothRef.current;
+          const seenKeys = new Set<string>();
+          for (let v = 0; v < liveMagicVehicles.length; v++) {
+            const mv = liveMagicVehicles[v];
+            const key = mv.id || `${mv.routeId ?? 'r'}:${v}`;
+            seenKeys.add(key);
+            const existing = smoothMap.get(key);
+            const recvMs = mv.updatedAtMs ?? wallNowMs;
+            if (!existing) {
+              smoothMap.set(key, {
+                prev: { x: mv.x, y: mv.y, z: mv.z, angle: mv.angle },
+                target: mv,
+                receivedAtMs: recvMs,
+              });
+            } else if (
+              existing.target.x !== mv.x ||
+              existing.target.z !== mv.z ||
+              existing.target.y !== mv.y ||
+              existing.receivedAtMs !== recvMs
+            ) {
+              const elapsedPrev = Math.min(1, Math.max(0, (wallNowMs - existing.receivedAtMs) / 4000));
+              const cur = interpolateMagicVehiclePosition(
+                existing.prev,
+                existing.target,
+                elapsedPrev
+              );
+              smoothMap.set(key, {
+                prev: cur,
+                target: mv,
+                receivedAtMs: recvMs,
+              });
+            }
+          }
+          if (smoothMap.size > seenKeys.size + 40) {
+            for (const k of smoothMap.keys()) {
+              if (!seenKeys.has(k)) smoothMap.delete(k);
+            }
+          }
+
+          ctx.save();
+          for (let v = 0; v < liveMagicVehicles.length; v++) {
+            if (drawnVehicles > 180) break;
+            const mv = liveMagicVehicles[v];
+            const matchedRoute =
+              (mv.routeId ? routeByNormId.get(normalizeMagicId(mv.routeId)) : undefined) ??
+              (mv.routeNumber ? routeByNumber.get(mv.routeNumber.trim().toLowerCase()) : undefined);
+            if (st.layers.metroOnly && matchedRoute && matchedRoute.kind !== 'metro') continue;
+            const kind: TransportKind = matchedRoute?.kind ?? 'rail';
+            const color = matchedRoute?.color ?? mv.color ?? '#16A34A';
+            const label = matchedRoute?.number ?? mv.routeNumber ?? '';
+            if (matchedRoute) {
+              liveMagicRouteIds.add(normalizeMagicId(matchedRoute.id));
+            }
+            if (
+              !doesVehicleMatchActiveRoute(
+                activeRouteVehFilter,
+                matchedRoute?.id ?? mv.routeId,
+                kind,
+                label
+              )
+            ) {
+              continue;
+            }
+            const vehAlpha = activeRouteVehFilter
+              ? 1
+              : kind === 'metro'
+              ? lod.opacity.vehicles
+              : Math.min(lod.opacity.vehicles, lod.opacity.surfaceTransit);
+            if (vehAlpha <= 0.02) continue;
+
+            const key = mv.id || `${mv.routeId ?? 'r'}:${v}`;
+            const smoothEntry = smoothMap.get(key);
+            const t01 = smoothEntry
+              ? Math.min(1, Math.max(0, (wallNowMs - smoothEntry.receivedAtMs) / 4000))
+              : 1;
+            const interp = smoothEntry
+              ? interpolateMagicVehiclePosition(smoothEntry.prev, smoothEntry.target, t01)
+              : { x: mv.x, y: mv.y, z: mv.z, angle: mv.angle };
+
+            const elev = useElevY
+              ? Math.max(-20, Math.min(84, interp.y - SERVER_GROUND_Y + 2))
+              : is3D
+              ? 3
+              : 0;
+            const vp = proj(interp.x, interp.z, elev);
+            if (vp.sx < -28 || vp.sx > width + 28 || vp.sy < -28 || vp.sy > height + 28) continue;
+
+            drawnVehicles++;
+            const isHovered = hoveredVehId === key;
+            ctx.globalAlpha = vehAlpha;
+            if (isHovered) {
+              ctx.beginPath();
+              ctx.arc(vp.sx, vp.sy, showDetailedIcons ? 17 : 10, 0, Math.PI * 2);
+              ctx.strokeStyle = '#FFCC00';
+              ctx.lineWidth = 2.6;
+              ctx.stroke();
+            }
+            if (showDetailedIcons) {
+              const worldRad = interp.angle ?? 0;
+              const pAhead = proj(interp.x + Math.cos(worldRad) * 6, interp.z + Math.sin(worldRad) * 6, elev);
+              const headingRad = Math.atan2(pAhead.sy - vp.sy, pAhead.sx - vp.sx);
+              drawDetailedVehicleIcon(
+                ctx,
+                vp.sx,
+                vp.sy,
+                headingRad,
+                kind,
+                color,
+                label,
+                cam.zoom,
+                isDark
+              );
+              ctx.beginPath();
+              ctx.arc(vp.sx + 8, vp.sy - 8, 3, 0, Math.PI * 2);
+              ctx.fillStyle = '#22C55E';
+              ctx.fill();
+              ctx.lineWidth = 1.2;
+              ctx.strokeStyle = isDark ? '#181A20' : '#FFFFFF';
+              ctx.stroke();
+            } else {
+              ctx.beginPath();
+              ctx.arc(vp.sx, vp.sy, kind === 'metro' ? 5.6 : 4.4, 0, Math.PI * 2);
+              ctx.fillStyle = color;
+              ctx.fill();
+              ctx.lineWidth = 2;
+              ctx.strokeStyle = '#FFFFFF';
+              ctx.stroke();
+            }
+            if (matchedRoute) {
+              renderedVehicleHitsRef.current.push({
+                sx: vp.sx,
+                sy: vp.sy,
+                r: showDetailedIcons ? 18 : 11,
+                route: matchedRoute,
+                vehicleId: key,
+                isLive: true,
+              });
+            }
+          }
+          ctx.restore();
+        }
+
+        // Fallback per-route to real MTR schedule-based vehicle simulation for routes without live MAGIC telemetry
         for (let rIdx = 0; rIdx < visibleRoutes.length; rIdx++) {
           const item = visibleRoutes[rIdx];
           const route = item.route;
+          if (liveMagicRouteIds.has(normalizeMagicId(route.id))) continue;
           if (st.layers.metroOnly && route.kind !== 'metro') continue;
-          const vehAlpha =
-            route.kind === 'metro'
-              ? lod.opacity.vehicles
-              : Math.min(lod.opacity.vehicles, lod.opacity.surfaceTransit);
+          if (
+            !doesVehicleMatchActiveRoute(
+              activeRouteVehFilter,
+              route.id,
+              route.kind,
+              route.number
+            )
+          ) {
+            continue;
+          }
+          const vehAlpha = activeRouteVehFilter
+            ? 1
+            : route.kind === 'metro'
+            ? lod.opacity.vehicles
+            : Math.min(lod.opacity.vehicles, lod.opacity.surfaceTransit);
           if (vehAlpha <= 0.02) continue;
           if (item.totalLen < 5) continue;
-          if (drawnVehicles > 140) break;
+          if (drawnVehicles > 160) break;
 
           const depInfo = st.departuresMap?.get(route.id);
           const maxOnRoute = route.kind === 'metro' ? 5 : 3;
@@ -3845,6 +4226,15 @@ export const MapCanvas3D: React.FC<MapCanvas3DProps> = ({
             if (vp.sx < -24 || vp.sx > width + 24 || vp.sy < -24 || vp.sy > height + 24) continue;
 
             drawnVehicles++;
+            const schedKey = `sched:${route.id}:${v}`;
+            const isHovered = hoveredVehId === schedKey;
+            if (isHovered) {
+              ctx.beginPath();
+              ctx.arc(vp.sx, vp.sy, showDetailedIcons ? 17 : 10, 0, Math.PI * 2);
+              ctx.strokeStyle = '#FFCC00';
+              ctx.lineWidth = 2.6;
+              ctx.stroke();
+            }
 
             if (showDetailedIcons) {
               const a = item.offsetPts3D[sample.segIdx];
@@ -3872,6 +4262,14 @@ export const MapCanvas3D: React.FC<MapCanvas3DProps> = ({
               ctx.strokeStyle = '#FFFFFF';
               ctx.stroke();
             }
+            renderedVehicleHitsRef.current.push({
+              sx: vp.sx,
+              sy: vp.sy,
+              r: showDetailedIcons ? 18 : 11,
+              route,
+              vehicleId: schedKey,
+              isLive: false,
+            });
           }
           ctx.restore();
         }
@@ -6206,10 +6604,11 @@ export const MapCanvas3D: React.FC<MapCanvas3DProps> = ({
     const cam = liveCameraRef.current;
 
     activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    e.currentTarget.setPointerCapture(e.pointerId);
+    safeSetPointerCapture(e.currentTarget, e.pointerId);
 
     // Multi-touch pinch-to-zoom + 2-finger rotate for mobile devices
-    if (activePointersRef.current.size === 2) {
+    if (activePointersRef.current.size >= 2) {
+      hadMultiTouchRef.current = true;
       const pts = Array.from(activePointersRef.current.values());
       const dx = pts[1].x - pts[0].x;
       const dy = pts[1].y - pts[0].y;
@@ -6724,6 +7123,9 @@ export const MapCanvas3D: React.FC<MapCanvas3DProps> = ({
     const drag = dragRef.current;
 
     // Mobile 2-finger pinch zoom & rotate
+    if (activePointersRef.current.size >= 2) {
+      hadMultiTouchRef.current = true;
+    }
     if (drag.active && drag.mode === 'pinch' && activePointersRef.current.size >= 2) {
       const pts = Array.from(activePointersRef.current.values());
       const dx = pts[1].x - pts[0].x;
@@ -7222,13 +7624,34 @@ export const MapCanvas3D: React.FC<MapCanvas3DProps> = ({
       }
     }
 
+    const prevVeh = hoveredVehicleIdRef.current;
+    let hitVeh: string | null = null;
+    if (!overHandle && st.layers.mtrLines && st.layers.liveVehicles && !st.isEditorMode) {
+      const hits = renderedVehicleHitsRef.current;
+      let bestD = Infinity;
+      for (let i = hits.length - 1; i >= 0; i--) {
+        const h = hits[i];
+        const d = Math.hypot(h.sx - sx, h.sy - sy);
+        if (d <= h.r && d < bestD) {
+          bestD = d;
+          hitVeh = h.vehicleId;
+        }
+      }
+    }
+    hoveredVehicleIdRef.current = hitVeh;
+
     hoveredPlaceIdRef.current = hitPlace;
     hoveredBuildingIdRef.current = hitBId;
     hoveredStreetIdRef.current = hitSId;
     hoveredLandIdRef.current = hitLId;
 
+    if (!st.isEditorMode && !st.pickMode) {
+      canvas.style.cursor = hitVeh || hitStation || hitPoi ? 'pointer' : '';
+    }
+
     if (
       prevStation !== hoveredStationIdRef.current ||
+      prevVeh !== hoveredVehicleIdRef.current ||
       prevPoi !== hoveredPoiIdRef.current ||
       prevPlace !== hoveredPlaceIdRef.current ||
       prevBuilding !== hoveredBuildingIdRef.current ||
@@ -7247,9 +7670,17 @@ export const MapCanvas3D: React.FC<MapCanvas3DProps> = ({
 
   const handlePointerCancel = (e: React.PointerEvent<HTMLCanvasElement>) => {
     activePointersRef.current.delete(e.pointerId);
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
-    }
+    safeReleasePointerCapture(e.currentTarget, e.pointerId);
+    const nextTouch = advanceMultiTouchOnPointerEnd(
+      {
+        hadMultiTouch: hadMultiTouchRef.current,
+        lastMultiTouchEndMs: lastMultiTouchEndMsRef.current,
+      },
+      activePointersRef.current.size,
+      Date.now()
+    );
+    hadMultiTouchRef.current = nextTouch.hadMultiTouch;
+    lastMultiTouchEndMsRef.current = nextTouch.lastMultiTouchEndMs;
     if (activePointersRef.current.size === 0) {
       dragRef.current = { active: false };
       liveResizeBadgeRef.current = null;
@@ -7262,16 +7693,30 @@ export const MapCanvas3D: React.FC<MapCanvas3DProps> = ({
     activePointersRef.current.delete(e.pointerId);
     const drag = dragRef.current;
 
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
-    }
+    safeReleasePointerCapture(e.currentTarget, e.pointerId);
 
-    // If lifting one finger during a 2-finger pinch, settle cleanly without triggering a click
-    if (drag.active && drag.mode === 'pinch') {
-      if (activePointersRef.current.size < 2) {
+    const nowMs = Date.now();
+    const nextTouch = advanceMultiTouchOnPointerEnd(
+      {
+        hadMultiTouch: hadMultiTouchRef.current,
+        lastMultiTouchEndMs: lastMultiTouchEndMsRef.current,
+      },
+      activePointersRef.current.size,
+      nowMs
+    );
+    hadMultiTouchRef.current = nextTouch.hadMultiTouch;
+    lastMultiTouchEndMsRef.current = nextTouch.lastMultiTouchEndMs;
+
+    // Suppress ALL click/point-drop/selection actions when lifting fingers during or right after a pinch-zoom gesture
+    if ((drag.active && drag.mode === 'pinch') || nextTouch.suppressTap) {
+      if (drag.active && drag.mode === 'pinch') {
         dragRef.current = { active: false };
         pushLiveCamera(liveCameraRef.current, true);
+      } else if (activePointersRef.current.size === 0) {
+        dragRef.current = { active: false };
       }
+      liveResizeBadgeRef.current = null;
+      snapGuideRef.current = null;
       return;
     }
 
@@ -7771,6 +8216,23 @@ export const MapCanvas3D: React.FC<MapCanvas3DProps> = ({
       }
     }
 
+    // 2c. Active public transit vehicle hit-test (live MAGIC 1.7.1 & schedule vehicles)
+    if (st.layers.mtrLines && st.layers.liveVehicles && !st.isEditorMode) {
+      const hits = renderedVehicleHitsRef.current;
+      let bestHit: { route: MtrRoute; d: number } | null = null;
+      for (let i = hits.length - 1; i >= 0; i--) {
+        const h = hits[i];
+        const d = Math.hypot(h.sx - sx, h.sy - sy);
+        if (d <= h.r + 3 && (!bestHit || d < bestHit.d)) {
+          bestHit = { route: h.route, d };
+        }
+      }
+      if (bestHit) {
+        callbacksRef.current.onSelectEntity({ type: 'route', data: bestHit.route });
+        return;
+      }
+    }
+
     // 3. Station hit-test (spatially indexed)
     const nearStations = st.stationIndices.stationIndex.queryPoint(
       worldPt.x,
@@ -7987,6 +8449,13 @@ export const MapCanvas3D: React.FC<MapCanvas3DProps> = ({
   };
 
   const handleDoubleClick = () => {
+    if (
+      hadMultiTouchRef.current ||
+      (lastMultiTouchEndMsRef.current > 0 &&
+        Date.now() - lastMultiTouchEndMsRef.current < MULTI_TOUCH_SUPPRESS_MS + 100)
+    ) {
+      return;
+    }
     const st = stateRef.current;
     if (
       !st.photoMode &&

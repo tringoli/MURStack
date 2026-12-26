@@ -2,13 +2,17 @@ import React, { useMemo, useState } from 'react';
 import {
   ArrowUpDown,
   Bike,
+  Bus,
   Car,
   ChevronDown,
   ChevronUp,
   Clock,
   Footprints,
   MapPin,
+  Plane,
+  Ship,
   TrainFront,
+  TramFront,
   X,
 } from 'lucide-react';
 import type {
@@ -17,9 +21,12 @@ import type {
   MapPoi,
   MtrStation,
   PoiIconKind,
+  RouteAlternativeOption,
   RouteEndpoint,
+  RouteLeg,
   SimVehicleType,
   StreetSegment,
+  TransportKind,
   TravelMode,
 } from '../types/map';
 import {
@@ -80,6 +87,184 @@ interface SearchOption {
   badgeType?: 'muromorsk-metro' | 'metro' | 'icon';
   badgeColor?: string;
   iconKind?: PoiIconKind;
+}
+
+function getTransportKindPluralRu(kind: TransportKind): string {
+  switch (kind) {
+    case 'bus':
+      return 'Автобусы';
+    case 'tram':
+      return 'Трамваи';
+    case 'trolleybus':
+      return 'Троллейбусы';
+    case 'metro':
+      return 'Линии метро';
+    case 'rail':
+      return 'Поезда';
+    case 'boat':
+      return 'Речные маршруты';
+    case 'cable':
+      return 'Канатные дороги';
+    case 'plane':
+      return 'Авиарейсы';
+    default:
+      return 'Маршруты';
+  }
+}
+
+function getStopsWordRu(count: number): string {
+  const mod100 = count % 100;
+  const mod10 = count % 10;
+  if (mod100 >= 11 && mod100 <= 14) return 'остановок';
+  if (mod10 === 1) return 'остановка';
+  if (mod10 >= 2 && mod10 <= 4) return 'остановки';
+  return 'остановок';
+}
+
+function renderKindIcon(kind: TransportKind, className = 'w-3.5 h-3.5') {
+  switch (kind) {
+    case 'bus':
+    case 'trolleybus':
+      return <Bus className={className} aria-hidden="true" />;
+    case 'tram':
+      return <TramFront className={className} aria-hidden="true" />;
+    case 'boat':
+      return <Ship className={className} aria-hidden="true" />;
+    case 'plane':
+      return <Plane className={className} aria-hidden="true" />;
+    case 'metro':
+      return (
+        <span className="font-black text-[11px] leading-none select-none" aria-hidden="true">
+          М
+        </span>
+      );
+    case 'rail':
+    case 'cable':
+    default:
+      return <TrainFront className={className} aria-hidden="true" />;
+  }
+}
+
+function stripMetroPrefix(num: string, kind?: TransportKind): string {
+  if (kind !== 'metro') return num;
+  return num.replace(/^[MМ]\s*/i, '').trim() || num;
+}
+
+function groupAlternativesByKind(
+  alts: RouteAlternativeOption[]
+): Array<{ kind: TransportKind; label: string; items: RouteAlternativeOption[] }> {
+  const map = new Map<TransportKind, RouteAlternativeOption[]>();
+  for (const alt of alts) {
+    const arr = map.get(alt.transportKind);
+    if (arr) arr.push(alt);
+    else map.set(alt.transportKind, [alt]);
+  }
+  return Array.from(map.entries()).map(([kind, items]) => ({
+    kind,
+    label: getTransportKindPluralRu(kind),
+    items,
+  }));
+}
+
+function renderRouteStepChain(
+  route: ComputedRoute,
+  onSelectRouteById?: (routeId: string) => void,
+  maxAltsInChain = 2
+) {
+  return (
+    <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs">
+      {route.legs.map((leg, i) => (
+        <React.Fragment key={`${leg.type}-${i}`}>
+          {i > 0 && (
+            <span className="text-neutral-400 dark:text-neutral-500 text-[10px] leading-none" aria-hidden="true">
+              ▸
+            </span>
+          )}
+          {leg.type === 'walk' ? (
+            <span className="inline-flex items-center gap-1 text-neutral-600 dark:text-neutral-300 tabular-nums whitespace-nowrap">
+              <Footprints className="w-3.5 h-3.5 text-neutral-500 dark:text-neutral-400 shrink-0" aria-hidden="true" />
+              <span>{formatDurationRu(leg.durationSec)}</span>
+            </span>
+          ) : leg.type === 'auto' ? (
+            <span className="inline-flex items-center gap-1 text-neutral-600 dark:text-neutral-300 tabular-nums whitespace-nowrap">
+              <Car className="w-3.5 h-3.5 text-blue-500 shrink-0" aria-hidden="true" />
+              <span>{formatDurationRu(leg.durationSec)}</span>
+            </span>
+          ) : leg.type === 'sim' ? (
+            <span className="inline-flex items-center gap-1 text-neutral-600 dark:text-neutral-300 tabular-nums whitespace-nowrap">
+              <Bike className="w-3.5 h-3.5 text-teal-500 shrink-0" aria-hidden="true" />
+              <span>{formatDurationRu(leg.durationSec)}</span>
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1 flex-wrap">
+              <span className="text-neutral-600 dark:text-neutral-300 shrink-0">
+                {leg.transportKind ? renderKindIcon(leg.transportKind, 'w-3.5 h-3.5') : null}
+              </span>
+              <span
+                role={onSelectRouteById && leg.routeId ? 'button' : undefined}
+                tabIndex={onSelectRouteById && leg.routeId ? 0 : undefined}
+                onClick={(e) => {
+                  if (onSelectRouteById && leg.routeId) {
+                    e.stopPropagation();
+                    onSelectRouteById(leg.routeId);
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (onSelectRouteById && leg.routeId && (e.key === 'Enter' || e.key === ' ')) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onSelectRouteById(leg.routeId);
+                  }
+                }}
+                className={`inline-flex items-center justify-center px-1.5 py-[3px] rounded-md text-[11px] font-bold text-white leading-none tabular-nums ${
+                  onSelectRouteById && leg.routeId ? 'cursor-pointer hover:brightness-110 transition-all' : ''
+                }`}
+                style={{ backgroundColor: leg.routeColor || '#FC3F1D' }}
+              >
+                {stripMetroPrefix(leg.routeNumber || getTransportLabelRu(leg.transportKind || 'bus'), leg.transportKind)}
+              </span>
+              {maxAltsInChain > 0 &&
+                leg.alternativeRoutes?.slice(0, maxAltsInChain).map((alt) => (
+                  <span
+                    key={alt.routeId}
+                    role={onSelectRouteById ? 'button' : undefined}
+                    tabIndex={onSelectRouteById ? 0 : undefined}
+                    onClick={(e) => {
+                      if (onSelectRouteById) {
+                        e.stopPropagation();
+                        onSelectRouteById(alt.routeId);
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (onSelectRouteById && (e.key === 'Enter' || e.key === ' ')) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        onSelectRouteById(alt.routeId);
+                      }
+                    }}
+                    className={`inline-flex items-center justify-center px-1.5 py-[3px] rounded-md text-[11px] font-bold text-white leading-none tabular-nums opacity-95 ${
+                      onSelectRouteById ? 'cursor-pointer hover:brightness-110 transition-all' : ''
+                    }`}
+                    style={{ backgroundColor: alt.routeColor || leg.routeColor || '#22A51F' }}
+                  >
+                    {stripMetroPrefix(alt.routeNumber, alt.transportKind)}
+                  </span>
+                ))}
+            </span>
+          )}
+        </React.Fragment>
+      ))}
+    </div>
+  );
+}
+
+function getTotalWalkSec(route: ComputedRoute): number {
+  return route.legs.reduce((sum, l) => (l.type === 'walk' ? sum + l.durationSec : sum), 0);
+}
+
+function getIntermediateStops(leg: RouteLeg): string[] {
+  if (!leg.stopNames || leg.stopNames.length <= 2) return [];
+  return leg.stopNames.slice(1, leg.stopNames.length - 1);
 }
 
 export const RoutePanel: React.FC<RoutePanelProps> = ({
@@ -620,6 +805,7 @@ export const RoutePanel: React.FC<RoutePanelProps> = ({
               <div className="space-y-1.5">
                 {transitRoutes.slice(0, 3).map((rt, idx) => {
                   const selected = idx === selectedTransitIdx;
+                  const walkSec = getTotalWalkSec(rt);
                   return (
                     <button
                       key={rt.id}
@@ -631,22 +817,21 @@ export const RoutePanel: React.FC<RoutePanelProps> = ({
                           : 'border-neutral-200 dark:border-neutral-700/80 hover:bg-neutral-50 dark:hover:bg-neutral-800/50'
                       }`}
                     >
-                      <div className="flex items-baseline justify-between gap-2">
+                      <div className="flex items-baseline justify-between gap-2 mb-1.5">
                         <span className="text-base font-bold tabular-nums text-neutral-950 dark:text-white">
                           {formatDurationRu(rt.totalDurationSec)}
                         </span>
-                        <span className="text-xs font-mono tabular-nums text-neutral-600 dark:text-neutral-300">
-                          {rt.departureTimeMs && rt.arrivalTimeMs
-                            ? `${formatLocalTimeRu(rt.departureTimeMs)} → ${formatLocalTimeRu(rt.arrivalTimeMs)}`
+                        <span className="text-xs tabular-nums text-neutral-500 dark:text-neutral-400">
+                          {rt.arrivalTimeMs
+                            ? `Прибытие в ${formatLocalTimeRu(rt.arrivalTimeMs)}`
                             : formatDistanceRu(rt.totalDistanceBlocks)}
                         </span>
                       </div>
-                      <div className="flex items-center justify-between gap-2 text-xs text-neutral-600 dark:text-neutral-300 mt-0.5">
-                        <span className="truncate">{rt.summary}</span>
-                        <span className="text-[11px] text-neutral-500 dark:text-neutral-400 shrink-0">
-                          {rt.transfers === 0
-                            ? 'прямой'
-                            : `${rt.transfers} перес.`}
+                      {renderRouteStepChain(rt, onSelectRouteById, 2)}
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-neutral-500 dark:text-neutral-400 mt-1.5">
+                        <span>{walkSec > 0 ? `${formatDurationRu(walkSec)} пешком` : 'Без пеших переходов'}</span>
+                        <span className="shrink-0">
+                          {rt.transfers === 0 ? 'прямой' : `${rt.transfers} перес.`}
                         </span>
                       </div>
                     </button>
@@ -659,9 +844,9 @@ export const RoutePanel: React.FC<RoutePanelProps> = ({
                   <span className="text-lg font-bold tabular-nums text-neutral-950 dark:text-white">
                     {formatDurationRu(activeRoute.totalDurationSec)}
                   </span>
-                  <span className="text-xs font-mono tabular-nums text-neutral-600 dark:text-neutral-300">
-                    {activeRoute.departureTimeMs && activeRoute.arrivalTimeMs
-                      ? `${formatLocalTimeRu(activeRoute.departureTimeMs)} → ${formatLocalTimeRu(activeRoute.arrivalTimeMs)} · `
+                  <span className="text-xs tabular-nums text-neutral-600 dark:text-neutral-300">
+                    {activeRoute.arrivalTimeMs
+                      ? `Прибытие в ${formatLocalTimeRu(activeRoute.arrivalTimeMs)} · `
                       : ''}
                     {formatDistanceRu(activeRoute.totalDistanceBlocks)}
                   </span>
@@ -690,6 +875,7 @@ export const RoutePanel: React.FC<RoutePanelProps> = ({
               <div className="space-y-1.5">
                 {transitRoutes.map((rt, idx) => {
                   const selected = idx === selectedTransitIdx;
+                  const walkSec = getTotalWalkSec(rt);
                   return (
                     <button
                       key={rt.id}
@@ -701,19 +887,20 @@ export const RoutePanel: React.FC<RoutePanelProps> = ({
                           : 'border-neutral-200 dark:border-neutral-700/80 hover:bg-neutral-50 dark:hover:bg-neutral-800/50'
                       }`}
                     >
-                      <div className="flex items-baseline justify-between gap-2">
+                      <div className="flex items-baseline justify-between gap-2 mb-1.5">
                         <span className="text-base font-bold tabular-nums text-neutral-900 dark:text-white">
                           {formatDurationRu(rt.totalDurationSec)}
                         </span>
-                        <span className="text-xs font-mono tabular-nums text-neutral-600 dark:text-neutral-300">
-                          {rt.departureTimeMs && rt.arrivalTimeMs
-                            ? `${formatLocalTimeRu(rt.departureTimeMs)} → ${formatLocalTimeRu(rt.arrivalTimeMs)}`
+                        <span className="text-xs tabular-nums text-neutral-500 dark:text-neutral-400">
+                          {rt.arrivalTimeMs
+                            ? `Прибытие в ${formatLocalTimeRu(rt.arrivalTimeMs)}`
                             : formatDistanceRu(rt.totalDistanceBlocks)}
                         </span>
                       </div>
-                      <div className="flex items-center justify-between gap-2 text-xs text-neutral-600 dark:text-neutral-300 mt-1">
-                        <span className="truncate">{rt.summary}</span>
-                        <span className="text-[11px] text-neutral-500 dark:text-neutral-400 shrink-0">
+                      {renderRouteStepChain(rt, onSelectRouteById, 2)}
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-neutral-500 dark:text-neutral-400 mt-1.5">
+                        <span>{walkSec > 0 ? `${formatDurationRu(walkSec)} пешком` : 'Без пеших переходов'}</span>
+                        <span className="shrink-0">
                           {rt.transfers === 0
                             ? 'без пересадок'
                             : `${rt.transfers} ${rt.transfers === 1 ? 'пересадка' : 'пересадки'}`}
@@ -725,235 +912,492 @@ export const RoutePanel: React.FC<RoutePanelProps> = ({
               </div>
             )}
 
-            {/* Active Route Summary Header */}
-            <div className="pb-3 border-b border-neutral-200/80 dark:border-neutral-700/80">
-              <div className="flex items-baseline justify-between gap-2">
-                <div className="text-2xl font-bold tracking-tight tabular-nums text-neutral-950 dark:text-white">
-                  {formatDurationRu(activeRoute.totalDurationSec)}
-                </div>
-                <div className="text-right">
-                  {activeRoute.departureTimeMs && activeRoute.arrivalTimeMs && (
-                    <div className="text-xs font-mono tabular-nums font-bold text-neutral-900 dark:text-white">
-                      {formatLocalTimeRu(activeRoute.departureTimeMs)} →{' '}
-                      {formatLocalTimeRu(activeRoute.arrivalTimeMs)}
+            {/* Detailed Route Panel ("Подробный маршрут") */}
+            {(() => {
+              const totalWalkSec = getTotalWalkSec(activeRoute);
+              const originLabel = pointA?.label || activeRoute.legs[0]?.fromName || 'Отправление';
+              const destLabel =
+                pointB?.label ||
+                activeRoute.legs[activeRoute.legs.length - 1]?.toName ||
+                'Прибытие';
+              const originTimeMs =
+                activeRoute.departureTimeMs ?? activeRoute.legs[0]?.departureTimeMs;
+              const destTimeMs =
+                activeRoute.arrivalTimeMs ??
+                activeRoute.legs[activeRoute.legs.length - 1]?.arrivalTimeMs;
+              const firstLeg = activeRoute.legs[0];
+              const lastLeg = activeRoute.legs[activeRoute.legs.length - 1];
+              const hideDuplicateOriginRow =
+                firstLeg?.type === 'transit' &&
+                originLabel.trim().toLowerCase() === firstLeg.fromName.trim().toLowerCase();
+              const hideDuplicateDestRow =
+                lastLeg?.type === 'transit' &&
+                destLabel.trim().toLowerCase() === lastLeg.toName.trim().toLowerCase();
+
+              return (
+                <div className="rounded-xl bg-neutral-50/80 dark:bg-[#181A1E] border border-neutral-200/80 dark:border-neutral-800/90 overflow-hidden">
+                  {/* Section Title */}
+                  <div className="px-3.5 py-2.5 border-b border-neutral-200/80 dark:border-neutral-800">
+                    <h3 className="text-[15px] font-bold tracking-tight text-neutral-950 dark:text-white">
+                      Подробный маршрут
+                    </h3>
+                  </div>
+
+                  {/* Summary Block */}
+                  <div className="px-3.5 py-3 border-b border-neutral-200/80 dark:border-neutral-800 space-y-2">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="text-lg font-bold tracking-tight tabular-nums text-neutral-950 dark:text-white">
+                        {formatDurationRu(activeRoute.totalDurationSec)}
+                      </span>
+                      <span className="text-xs tabular-nums text-neutral-500 dark:text-neutral-400">
+                        {destTimeMs
+                          ? `Прибытие в ${formatLocalTimeRu(destTimeMs)}`
+                          : formatDistanceRu(activeRoute.totalDistanceBlocks)}
+                      </span>
                     </div>
-                  )}
-                  <div className="text-xs font-mono tabular-nums text-neutral-500 dark:text-neutral-400">
-                    {formatDistanceRu(activeRoute.totalDistanceBlocks)}
+
+                    {renderRouteStepChain(activeRoute, onSelectRouteById, 2)}
+
+                    <div className="text-xs text-neutral-500 dark:text-neutral-400">
+                      {activeRoute.mode === 'transit' ? (
+                        totalWalkSec > 0 ? (
+                          <span>{formatDurationRu(totalWalkSec)} пешком</span>
+                        ) : (
+                          <span>Без пеших переходов</span>
+                        )
+                      ) : activeRoute.mode === 'auto' ? (
+                        <span>
+                          На автомобиле · {formatDistanceRu(activeRoute.totalDistanceBlocks)} (~
+                          {MURS_SPEED_CONSTANTS.auto.speedBlocksPerSec.toFixed(1)} м/с)
+                        </span>
+                      ) : activeRoute.mode === 'sim' ? (
+                        <span>
+                          {SIM_PROFILES[simVehicle].label} ·{' '}
+                          {formatDistanceRu(activeRoute.totalDistanceBlocks)} (~
+                          {SIM_PROFILES[simVehicle].speedBlocksPerSec} м/с)
+                        </span>
+                      ) : (
+                        <span>
+                          {formatDurationRu(activeRoute.totalDurationSec)} пешком ·{' '}
+                          {formatDistanceRu(activeRoute.totalDistanceBlocks)}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Connected Vertical Timeline */}
+                  <div className="px-3 py-3.5" aria-label="Этапы маршрута">
+                    {/* Origin Node (hidden if first leg boards directly at this exact stop) */}
+                    {!hideDuplicateOriginRow && (
+                      <div className="grid grid-cols-[44px_24px_minmax(0,1fr)_auto] items-center gap-x-2">
+                        <div />
+                        <div className="flex justify-center">
+                          <span className="w-3.5 h-3.5 rounded-full bg-[#E53935] ring-2 ring-white dark:ring-[#181A1E] z-10" />
+                        </div>
+                        <div className="text-[13px] font-semibold text-neutral-950 dark:text-white leading-snug truncate">
+                          {originLabel}
+                        </div>
+                        <div className="text-xs tabular-nums text-neutral-500 dark:text-neutral-400 pl-1">
+                          {originTimeMs ? formatLocalTimeRu(originTimeMs) : ''}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Legs */}
+                    {activeRoute.legs.map((leg, idx) => {
+                      const prevLeg = idx > 0 ? activeRoute.legs[idx - 1] : null;
+                      const nextLeg =
+                        idx < activeRoute.legs.length - 1 ? activeRoute.legs[idx + 1] : null;
+
+                      if (leg.type !== 'transit') {
+                        const isWalk = leg.type === 'walk';
+                        const isAuto = leg.type === 'auto';
+                        const lineColor = isWalk
+                          ? '#3B82F6'
+                          : isAuto
+                          ? '#2563EB'
+                          : '#0D9488';
+                        return (
+                          <div
+                            key={`${leg.type}-${idx}`}
+                            className="grid grid-cols-[44px_24px_minmax(0,1fr)] gap-x-2 min-h-[42px]"
+                          >
+                            <div className="flex items-center justify-end gap-0.5 text-[11px] tabular-nums text-neutral-500 dark:text-neutral-400 py-2">
+                              <span className="leading-none whitespace-nowrap">
+                                {formatDurationRu(leg.durationSec)}
+                              </span>
+                            </div>
+                            <div className="relative flex justify-center">
+                              <div
+                                className={`h-full ${
+                                  isWalk ? 'border-l-2 border-dotted' : 'border-l-[2.5px]'
+                                }`}
+                                style={{ borderColor: lineColor }}
+                              />
+                              <span className="absolute top-1/2 -translate-y-1/2 bg-neutral-50 dark:bg-[#181A1E] p-0.5 rounded-full">
+                                {isWalk ? (
+                                  <Footprints
+                                    className="w-3.5 h-3.5 text-neutral-500 dark:text-neutral-300"
+                                    aria-hidden="true"
+                                  />
+                                ) : isAuto ? (
+                                  <Car className="w-3.5 h-3.5 text-blue-500" aria-hidden="true" />
+                                ) : (
+                                  <Bike className="w-3.5 h-3.5 text-teal-500" aria-hidden="true" />
+                                )}
+                              </span>
+                            </div>
+                            <div className="flex items-center py-2 text-xs text-neutral-600 dark:text-neutral-300">
+                              <span>
+                                {isWalk
+                                  ? `Пройти ${formatDistanceRu(leg.distanceBlocks)}`
+                                  : isAuto
+                                  ? `Проехать ${formatDistanceRu(leg.distanceBlocks)} на авто`
+                                  : `Проехать ${formatDistanceRu(leg.distanceBlocks)} (${SIM_PROFILES[simVehicle].label})`}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      }
+
+                      // Transit leg
+                      const legColor = leg.routeColor || '#22A51F';
+                      const isExpanded = !!expandedStops[idx];
+                      const intermediateStops = getIntermediateStops(leg);
+                      const intermediateCount = intermediateStops.length;
+                      const rideOnlySec = Math.max(
+                        10,
+                        Math.round(leg.durationSec - (leg.waitSec ?? 0))
+                      );
+                      const altGroups = leg.alternativeRoutes
+                        ? groupAlternativesByKind(leg.alternativeRoutes)
+                        : [];
+                      const isMuromorskMetro =
+                        leg.transportKind === 'metro' &&
+                        (leg.points.length === 0 ||
+                          leg.points.some((pt) => isMuromorskCoordinate(pt.x, pt.z)));
+                      const kindLabel = leg.transportKind
+                        ? getTransportLabelRu(leg.transportKind)
+                        : 'Транспорт';
+                      const pillNum = stripMetroPrefix(
+                        leg.routeNumber || kindLabel,
+                        leg.transportKind
+                      );
+                      const boardTimeStr = leg.departureTimeMs
+                        ? formatLocalTimeRu(leg.departureTimeMs)
+                        : '';
+                      const alightTimeStr = leg.arrivalTimeMs
+                        ? formatLocalTimeRu(leg.arrivalTimeMs)
+                        : '';
+
+                      return (
+                        <React.Fragment key={`transit-${idx}`}>
+                          {/* Short transfer connector if back-to-back transit legs */}
+                          {prevLeg?.type === 'transit' && (
+                            <div className="grid grid-cols-[44px_24px_minmax(0,1fr)] gap-x-2 h-3">
+                              <div />
+                              <div className="flex justify-center">
+                                <div className="border-l-2 border-dotted border-neutral-400 dark:border-neutral-600 h-full" />
+                              </div>
+                              <div />
+                            </div>
+                          )}
+
+                          {/* Boarding Node */}
+                          <div className="grid grid-cols-[44px_24px_minmax(0,1fr)_auto] items-center gap-x-2">
+                            <div />
+                            <div className="relative flex justify-center items-center self-stretch">
+                              <div
+                                className="absolute top-1/2 bottom-0 w-[2.5px]"
+                                style={{ backgroundColor: legColor }}
+                              />
+                              <span
+                                className="relative z-10 w-6 h-6 rounded-md flex items-center justify-center text-white shadow-sm shrink-0"
+                                style={{ backgroundColor: legColor }}
+                              >
+                                {isMuromorskMetro ? (
+                                  <span className="font-black text-[11px] leading-none">М</span>
+                                ) : (
+                                  renderKindIcon(leg.transportKind || 'bus', 'w-3.5 h-3.5')
+                                )}
+                              </span>
+                            </div>
+                            <div className="text-[13.5px] font-semibold text-neutral-950 dark:text-white leading-snug py-0.5">
+                              {leg.fromName}
+                            </div>
+                            <div className="text-xs tabular-nums text-neutral-500 dark:text-neutral-400 pl-1">
+                              {boardTimeStr}
+                            </div>
+                          </div>
+
+                          {/* Transit Leg Details Body */}
+                          <div className="grid grid-cols-[44px_24px_minmax(0,1fr)] gap-x-2">
+                            <div />
+                            <div className="flex justify-center">
+                              <div
+                                className="w-[2.5px] h-full"
+                                style={{ backgroundColor: legColor }}
+                              />
+                            </div>
+                            <div className="py-1.5 space-y-1.5 min-w-0">
+                              {/* Route number pill + kind label */}
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (leg.routeId && onSelectRouteById) {
+                                      onSelectRouteById(leg.routeId);
+                                    }
+                                  }}
+                                  disabled={!leg.routeId || !onSelectRouteById}
+                                  title={
+                                    leg.routeId
+                                      ? 'Открыть информацию о маршруте и выделить на карте'
+                                      : undefined
+                                  }
+                                  className={`inline-flex items-center gap-1.5 rounded-md text-left transition-all ${
+                                    leg.routeId && onSelectRouteById
+                                      ? 'cursor-pointer hover:opacity-90'
+                                      : ''
+                                  }`}
+                                >
+                                  {isMuromorskMetro ? (
+                                    <span className="inline-flex items-center gap-1">
+                                      <MuromorskMetroBadge size={18} />
+                                      <span
+                                        className="inline-flex items-center justify-center px-1.5 py-[3px] rounded-md text-[11px] font-bold text-white leading-none tabular-nums"
+                                        style={{ backgroundColor: legColor }}
+                                      >
+                                        {pillNum}
+                                      </span>
+                                    </span>
+                                  ) : (
+                                    <span
+                                      className="inline-flex items-center justify-center px-1.5 py-[3px] rounded-md text-[11px] font-bold text-white leading-none tabular-nums"
+                                      style={{ backgroundColor: legColor }}
+                                    >
+                                      {pillNum}
+                                    </span>
+                                  )}
+                                  <span className="text-[13px] font-medium text-neutral-700 dark:text-neutral-200 hover:underline underline-offset-2">
+                                    {kindLabel}
+                                  </span>
+                                </button>
+                              </div>
+
+                              {/* Direction */}
+                              {leg.directionName && (
+                                <div className="text-xs text-neutral-600 dark:text-neutral-400 leading-snug">
+                                  В направлении: «{leg.directionName}»
+                                </div>
+                              )}
+
+                              {/* Wait / schedule info */}
+                              {leg.waitSec !== undefined && leg.waitSec > 0 ? (
+                                <div className="text-xs text-neutral-600 dark:text-neutral-400">
+                                  Подождать{' '}
+                                  <span className="font-semibold text-neutral-900 dark:text-neutral-100 tabular-nums">
+                                    {formatDurationRu(leg.waitSec)}
+                                  </span>
+                                  {leg.scheduledDeparture && (
+                                    <span className="text-neutral-400 dark:text-neutral-500">
+                                      {' '}
+                                      · по расписанию
+                                    </span>
+                                  )}
+                                </div>
+                              ) : leg.scheduledDeparture ? (
+                                <div className="text-xs text-emerald-600 dark:text-emerald-400 font-medium">
+                                  Отправление сейчас
+                                </div>
+                              ) : null}
+
+                              {/* Alternative Routes ("Ещё варианты") */}
+                              {altGroups.length > 0 && (
+                                <div className="pt-1.5 space-y-1.5">
+                                  <div className="text-xs font-medium text-neutral-500 dark:text-neutral-400">
+                                    Ещё варианты
+                                  </div>
+                                  {altGroups.map((grp) => (
+                                    <div key={grp.kind} className="space-y-1">
+                                      <div className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                                        {grp.label}
+                                      </div>
+                                      <div className="flex flex-wrap gap-1.5">
+                                        {grp.items.map((alt) => (
+                                          <button
+                                            key={alt.routeId}
+                                            type="button"
+                                            onClick={() => onSelectRouteById?.(alt.routeId)}
+                                            disabled={!onSelectRouteById}
+                                            title={alt.routeName}
+                                            className={`inline-flex items-center justify-center px-2 py-[3px] rounded-md text-[11px] font-bold text-white leading-none tabular-nums transition-all ${
+                                              onSelectRouteById
+                                                ? 'cursor-pointer hover:brightness-110 active:scale-[0.98]'
+                                                : ''
+                                            }`}
+                                            style={{ backgroundColor: alt.routeColor || legColor }}
+                                          >
+                                            {stripMetroPrefix(alt.routeNumber, alt.transportKind)}
+                                          </button>
+                                        ))}
+                                      </div>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Collapsible Intermediate Stops Row */}
+                          {intermediateCount > 0 ? (
+                            <div className="space-y-0">
+                              <div className="grid grid-cols-[44px_24px_minmax(0,1fr)] items-center gap-x-2 py-1.5">
+                                <div className="text-right text-[11px] tabular-nums text-neutral-500 dark:text-neutral-400 leading-none">
+                                  {formatDurationRu(rideOnlySec)}
+                                </div>
+                                <div className="relative flex justify-center items-center self-stretch">
+                                  <div
+                                    className="w-[2.5px] h-full absolute top-0 bottom-0"
+                                    style={{ backgroundColor: legColor }}
+                                  />
+                                  <span
+                                    className="relative z-10 w-3.5 h-3.5 rounded-full bg-neutral-200 dark:bg-[#2B2E36] flex items-center justify-center"
+                                  >
+                                    <span
+                                      className="w-1.5 h-1.5 rounded-full"
+                                      style={{ backgroundColor: legColor }}
+                                    />
+                                  </span>
+                                </div>
+                                <div>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setExpandedStops((prev) => ({
+                                        ...prev,
+                                        [idx]: !prev[idx],
+                                      }))
+                                    }
+                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-neutral-200/80 hover:bg-neutral-300/80 dark:bg-[#262930] dark:hover:bg-[#31353E] text-xs font-medium text-neutral-800 dark:text-neutral-200 transition-colors"
+                                  >
+                                    <span>
+                                      {isExpanded
+                                        ? 'Скрыть остановки'
+                                        : `Ещё ${intermediateCount} ${getStopsWordRu(intermediateCount)}`}
+                                    </span>
+                                    {isExpanded ? (
+                                      <ChevronUp className="w-3.5 h-3.5 opacity-70" />
+                                    ) : (
+                                      <ChevronDown className="w-3.5 h-3.5 opacity-70" />
+                                    )}
+                                  </button>
+                                </div>
+                              </div>
+
+                              {isExpanded &&
+                                intermediateStops.map((stName, sIdx) => (
+                                  <div
+                                    key={`${stName}-${sIdx}`}
+                                    className="grid grid-cols-[44px_24px_minmax(0,1fr)] items-center gap-x-2 py-0.5"
+                                  >
+                                    <div />
+                                    <div className="relative flex justify-center items-center self-stretch">
+                                      <div
+                                        className="w-[2.5px] h-full absolute top-0 bottom-0"
+                                        style={{ backgroundColor: legColor }}
+                                      />
+                                      <span
+                                        className="relative z-10 w-2 h-2 rounded-full bg-white dark:bg-[#181A1E] border-2"
+                                        style={{ borderColor: legColor }}
+                                      />
+                                    </div>
+                                    <div className="text-xs text-neutral-600 dark:text-neutral-300 leading-snug py-0.5">
+                                      {stName}
+                                    </div>
+                                  </div>
+                                ))}
+                            </div>
+                          ) : (
+                            /* Direct single-stop ride duration marker */
+                            <div className="grid grid-cols-[44px_24px_minmax(0,1fr)] items-center gap-x-2 h-5">
+                              <div className="text-right text-[11px] tabular-nums text-neutral-500 dark:text-neutral-400 leading-none">
+                                {formatDurationRu(rideOnlySec)}
+                              </div>
+                              <div className="flex justify-center h-full">
+                                <div
+                                  className="w-[2.5px] h-full"
+                                  style={{ backgroundColor: legColor }}
+                                />
+                              </div>
+                              <div className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                                1 остановка
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Alighting Node (only show when followed by walk/transfer/another transit, or always show so user sees exact stop & time) */}
+                          <div className="grid grid-cols-[44px_24px_minmax(0,1fr)_auto] items-center gap-x-2">
+                            <div />
+                            <div className="relative flex justify-center items-center self-stretch">
+                              <div
+                                className="absolute top-0 bottom-1/2 w-[2.5px]"
+                                style={{ backgroundColor: legColor }}
+                              />
+                              {nextLeg?.type === 'walk' && (
+                                <div className="absolute top-1/2 bottom-0 border-l-2 border-dotted border-[#3B82F6]" />
+                              )}
+                              <span
+                                className="relative z-10 w-4 h-4 rounded-full flex items-center justify-center"
+                                style={{ backgroundColor: `${legColor}38` }}
+                              >
+                                <span
+                                  className="w-2 h-2 rounded-full"
+                                  style={{ backgroundColor: legColor }}
+                                />
+                              </span>
+                            </div>
+                            <div className="text-[13.5px] font-semibold text-neutral-950 dark:text-white leading-snug py-0.5">
+                              {leg.toName}
+                            </div>
+                            <div className="text-xs tabular-nums text-neutral-500 dark:text-neutral-400 pl-1">
+                              {alightTimeStr}
+                            </div>
+                          </div>
+                        </React.Fragment>
+                      );
+                    })}
+
+                    {/* Destination Node (hidden if last leg alights directly at this exact stop) */}
+                    {!hideDuplicateDestRow && (
+                      <>
+                        {lastLeg?.type === 'transit' ? (
+                          <div className="grid grid-cols-[44px_24px_minmax(0,1fr)] gap-x-2 h-3">
+                            <div />
+                            <div className="flex justify-center">
+                              <div className="border-l-2 border-dotted border-neutral-400 dark:border-neutral-600 h-full" />
+                            </div>
+                            <div />
+                          </div>
+                        ) : null}
+                        <div className="grid grid-cols-[44px_24px_minmax(0,1fr)_auto] items-center gap-x-2">
+                          <div />
+                          <div className="flex justify-center">
+                            <span className="w-3.5 h-3.5 rounded-full bg-neutral-500 dark:bg-neutral-400 ring-2 ring-white dark:ring-[#181A1E] z-10" />
+                          </div>
+                          <div className="text-[13px] font-semibold text-neutral-950 dark:text-white leading-snug truncate">
+                            {destLabel}
+                          </div>
+                          <div className="text-xs tabular-nums text-neutral-500 dark:text-neutral-400 pl-1">
+                            {destTimeMs ? formatLocalTimeRu(destTimeMs) : ''}
+                          </div>
+                        </div>
+                      </>
+                    )}
                   </div>
                 </div>
-              </div>
-              <div className="text-xs text-neutral-500 dark:text-neutral-400 mt-1">
-                {activeRoute.mode === 'transit' ? (
-                  <>
-                    <span>{activeRoute.summary}</span>
-                    <span aria-hidden="true"> · </span>
-                    <span>Пешком {formatDistanceRu(activeRoute.walkingDistanceBlocks)}</span>
-                  </>
-                ) : activeRoute.mode === 'auto' ? (
-                  <>
-                    <span>Поездка на автомобиле</span>
-                    <span aria-hidden="true"> · </span>
-                    <span className="font-mono tabular-nums">
-                      ~{MURS_SPEED_CONSTANTS.auto.speedBlocksPerSec.toFixed(1)} м/с
-                    </span>
-                  </>
-                ) : activeRoute.mode === 'sim' ? (
-                  <>
-                    <span>{SIM_PROFILES[simVehicle].label}</span>
-                    <span aria-hidden="true"> · </span>
-                    <span className="font-mono tabular-nums">
-                      ~{SIM_PROFILES[simVehicle].speedBlocksPerSec} м/с
-                    </span>
-                  </>
-                ) : (
-                  <>
-                    <span>Пешеходный маршрут</span>
-                    <span aria-hidden="true"> · </span>
-                    <span className="font-mono tabular-nums">4,3 м/с</span>
-                  </>
-                )}
-              </div>
-            </div>
-
-            {/* Step-by-step Route Legs */}
-            <ol className="space-y-3" aria-label="Этапы маршрута">
-              {activeRoute.legs.map((leg, idx) => {
-                const isExpanded = !!expandedStops[idx];
-                const intermediateCount = Math.max(0, (leg.stopsCount ?? 0) - 1);
-                return (
-                  <li key={`${leg.type}-${idx}`} className="flex gap-3">
-                    {/* Vertical timeline spine */}
-                    <div className="flex flex-col items-center pt-1">
-                      <span
-                        className="w-3 h-3 rounded-full shrink-0 border-2 border-white dark:border-[#1E2027]"
-                        style={{
-                          backgroundColor:
-                            leg.type === 'transit'
-                              ? leg.routeColor || '#FC3F1D'
-                              : leg.type === 'auto'
-                              ? '#2563EB'
-                              : leg.type === 'sim'
-                              ? '#0D9488'
-                              : '#3B82F6',
-                        }}
-                      />
-                      {idx < activeRoute.legs.length - 1 && (
-                        <div
-                          className="w-0.5 flex-1 my-1 min-h-6"
-                          style={{
-                            backgroundColor:
-                              leg.type === 'transit'
-                                ? leg.routeColor || '#FC3F1D'
-                                : leg.type === 'auto'
-                                ? '#2563EB'
-                                : leg.type === 'sim'
-                                ? '#0D9488'
-                                : '#93C5FD',
-                          }}
-                        />
-                      )}
-                    </div>
-
-                    <div className="flex-1 min-w-0 pb-1">
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="text-sm font-semibold text-neutral-900 dark:text-neutral-100 leading-snug">
-                          {leg.type === 'transit' && leg.transportKind ? (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (leg.routeId && onSelectRouteById) {
-                                  onSelectRouteById(leg.routeId);
-                                }
-                              }}
-                              disabled={!leg.routeId || !onSelectRouteById}
-                              title={
-                                leg.routeId
-                                  ? 'Открыть информацию о маршруте и выделить на карте'
-                                  : undefined
-                              }
-                              className={`inline-flex items-center gap-1.5 flex-wrap text-left rounded-lg px-1 -mx-1 py-0.5 transition-colors ${
-                                leg.routeId && onSelectRouteById
-                                  ? 'hover:bg-neutral-100 dark:hover:bg-neutral-800/80 cursor-pointer'
-                                  : ''
-                              }`}
-                            >
-                              {leg.transportKind === 'metro' &&
-                              (leg.points.length === 0 ||
-                                leg.points.some((pt) => isMuromorskCoordinate(pt.x, pt.z))) ? (
-                                <MuromorskMetroBadge size={20} />
-                              ) : (
-                                <span
-                                  className="inline-flex items-center justify-center px-1.5 py-0.5 rounded text-[11px] font-bold text-white leading-none"
-                                  style={{ backgroundColor: leg.routeColor || '#FC3F1D' }}
-                                >
-                                  {leg.routeNumber || getTransportLabelRu(leg.transportKind)}
-                                </span>
-                              )}
-                              <span className="underline-offset-2 hover:underline">{leg.fromName}</span>
-                            </button>
-                          ) : (
-                            leg.instruction
-                          )}
-                        </div>
-                        <span className="text-xs font-mono tabular-nums font-semibold text-neutral-700 dark:text-neutral-300 shrink-0">
-                          {formatDurationRu(leg.durationSec)}
-                        </span>
-                      </div>
-
-                      <div className="text-xs text-neutral-500 dark:text-neutral-400 mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                        {leg.type === 'transit' ? (
-                          <>
-                            <span>до «{leg.toName}»</span>
-                            {leg.departureTimeMs && leg.arrivalTimeMs && (
-                              <>
-                                <span aria-hidden="true">·</span>
-                                <span className="font-mono tabular-nums font-semibold text-neutral-700 dark:text-neutral-200">
-                                  {formatLocalTimeRu(leg.departureTimeMs)} →{' '}
-                                  {formatLocalTimeRu(leg.arrivalTimeMs)}
-                                </span>
-                              </>
-                            )}
-                            <span aria-hidden="true">·</span>
-                            <span className="tabular-nums">
-                              {leg.stopsCount}{' '}
-                              {leg.stopsCount === 1
-                                ? 'остановка'
-                                : leg.stopsCount && leg.stopsCount < 5
-                                ? 'остановки'
-                                : 'остановок'}
-                            </span>
-                            {leg.waitSec !== undefined && leg.waitSec > 0 ? (
-                              <>
-                                <span aria-hidden="true">·</span>
-                                <span className="tabular-nums">
-                                  {leg.scheduledDeparture ? 'по расписанию, ждём' : 'ожидание ~'}{' '}
-                                  {formatDurationRu(leg.waitSec)}
-                                </span>
-                              </>
-                            ) : leg.scheduledDeparture ? (
-                              <>
-                                <span aria-hidden="true">·</span>
-                                <span>отправление сейчас</span>
-                              </>
-                            ) : null}
-                          </>
-                        ) : (
-                          <>
-                            <span className="font-mono tabular-nums">
-                              {formatDistanceRu(leg.distanceBlocks)}
-                            </span>
-                            {leg.departureTimeMs && leg.arrivalTimeMs && (
-                              <>
-                                <span aria-hidden="true">·</span>
-                                <span className="font-mono tabular-nums">
-                                  {formatLocalTimeRu(leg.departureTimeMs)}–{formatLocalTimeRu(leg.arrivalTimeMs)}
-                                </span>
-                              </>
-                            )}
-                            <span aria-hidden="true">·</span>
-                            <span>
-                              {leg.fromName} → {leg.toName}
-                            </span>
-                          </>
-                        )}
-                      </div>
-
-                      {leg.type === 'transit' && intermediateCount > 0 && leg.stopNames && (
-                        <div className="mt-1.5">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setExpandedStops((prev) => ({ ...prev, [idx]: !prev[idx] }))
-                            }
-                            className="inline-flex items-center gap-1 text-xs font-medium text-neutral-600 dark:text-neutral-300 hover:text-neutral-950 dark:hover:text-white"
-                          >
-                            {isExpanded ? (
-                              <>
-                                <ChevronUp className="w-3.5 h-3.5" />
-                                <span>Скрыть остановки</span>
-                              </>
-                            ) : (
-                              <>
-                                <ChevronDown className="w-3.5 h-3.5" />
-                                <span>Показать все остановки ({leg.stopNames.length})</span>
-                              </>
-                            )}
-                          </button>
-                          {isExpanded && (
-                            <ul className="mt-1.5 pl-2.5 border-l border-neutral-200 dark:border-neutral-700 space-y-1 text-xs text-neutral-600 dark:text-neutral-300">
-                              {leg.stopNames.map((stName, sIdx) => (
-                                <li key={`${stName}-${sIdx}`}>{stName}</li>
-                              ))}
-                            </ul>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  </li>
-                );
-              })}
-            </ol>
+              );
+            })()}
           </div>
         ) : !compactMobile ? (
           <div className="space-y-3 py-2">

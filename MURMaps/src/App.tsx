@@ -91,10 +91,17 @@ import {
   autoAddressNewBuilding,
 } from './utils/houseNumbering';
 import {
+  applyMagicLivemapLinesToRoutes,
+  isStaleCoarseRouteOverride,
+  parseMagicLivemapLinesPayload,
   parseMagicRailsPayload,
+  parseMagicVehiclesPayload,
   traceRoutesFromMagicRails,
+  type MagicLivemapLine,
   type MagicRailSegment,
+  type MagicVehicleLive,
 } from './utils/magicTracks';
+import { compactLivemapLines, recoverMissingMagicLines } from './utils/magicRailGraph';
 import {
   integrateStreetWithAutoIntersections,
   SERVER_GROUND_Y,
@@ -343,11 +350,13 @@ export default function App() {
   const [serverClockOffsetMs, setServerClockOffsetMs] = useState<number>(0);
   const [mtrSource, setMtrSource] = useState<'fallback' | 'live'>('fallback');
 
-  // Track geometry & status
+  // Track geometry & live vehicle telemetry (MAGIC 1.7.1 from http://murs-mc.ru:8088/)
   const [magicRails, setMagicRails] = useState<MagicRailSegment[]>([]);
+  const [magicLines, setMagicLines] = useState<MagicLivemapLine[]>([]);
+  const [magicVehicles, setMagicVehicles] = useState<MagicVehicleLive[]>([]);
   const [magicVehiclesCount, setMagicVehiclesCount] = useState(0);
   const [magicMode, setMagicMode] = useState<MagicApiStatus['mode']>('magic-jme-3d');
-  const [magicEndpoint, setMagicEndpoint] = useState('http://map.murs-mc.ru:8088/api/rails?dimension=0');
+  const [magicEndpoint, setMagicEndpoint] = useState('http://murs-mc.ru:8088/api/livemap/lines');
   const [magicDiagnostic, setMagicDiagnostic] = useState<string | undefined>(undefined);
   const [magicRefreshing, setMagicRefreshing] = useState(false);
 
@@ -527,7 +536,30 @@ export default function App() {
       magicRoutesTraced: number;
     };
 
-    if (magicRails.length > 0) {
+    if (magicLines.length > 0) {
+      const mLinesRes = applyMagicLivemapLinesToRoutes(rawRoutesWithStationMoves, magicLines);
+      let finalRoutes = mLinesRes.routes;
+      if (synthesisOptions.snapSurfaceTransit && streets.length > 0) {
+        const untraced = finalRoutes.filter((r) => !r.magicTraced);
+        if (untraced.length > 0) {
+          const sRes = tracePublicTransitOverStreets(untraced, streets);
+          const snappedById = new Map(sRes.tracedRoutes.map((r) => [r.id, r]));
+          finalRoutes = finalRoutes.map((r) => (!r.magicTraced ? snappedById.get(r.id) ?? r : r));
+        }
+      }
+      baseResult = {
+        tracedRoutes: finalRoutes,
+        routesSnapped: mLinesRes.matchedCount,
+        totalSurfaceRoutes: rawRoutesWithStationMoves.filter(
+          (r) => r.kind !== 'metro' && r.kind !== 'rail'
+        ).length,
+        avgStreetCoveragePct:
+          rawRoutesWithStationMoves.length > 0
+            ? Math.round((mLinesRes.matchedCount / rawRoutesWithStationMoves.length) * 100)
+            : 0,
+        magicRoutesTraced: mLinesRes.matchedCount,
+      };
+    } else if (magicRails.length > 0) {
       const mRes = traceRoutesFromMagicRails(
         rawRoutesWithStationMoves,
         magicRails,
@@ -583,6 +615,7 @@ export default function App() {
       tracedRoutes: baseResult.tracedRoutes.map((rt) => {
         const ov = routeOverrides[rt.id];
         if (!ov || ov.points.length < 2) return rt;
+        if (isStaleCoarseRouteOverride(ov.points, rt)) return rt;
         const baseY = rt.stops[0]?.y ?? SERVER_GROUND_Y;
         const pts3D: WorldPoint3D[] =
           ov.points3D && ov.points3D.length === ov.points.length
@@ -600,6 +633,7 @@ export default function App() {
     rawRoutesWithStationMoves,
     streets,
     magicRails,
+    magicLines,
     magicVehiclesCount,
     synthesisOptions.snapSurfaceTransit,
     edits.routeOverrides,
@@ -610,7 +644,7 @@ export default function App() {
   const magicStatus: MagicApiStatus = useMemo(
     () => ({
       mode: magicMode,
-      railsLoaded: magicRails.length,
+      railsLoaded: magicLines.length > 0 ? magicLines.length : magicRails.length,
       routesTracedFromRails: tracedTransitResult.magicRoutesTraced,
       totalRoutes: rawRoutes.length,
       liveVehiclesCount: magicVehiclesCount,
@@ -619,6 +653,7 @@ export default function App() {
     }),
     [
       magicMode,
+      magicLines.length,
       magicRails.length,
       tracedTransitResult.magicRoutesTraced,
       rawRoutes.length,
@@ -962,42 +997,101 @@ export default function App() {
       })
       .catch(() => {});
 
-    const tryDirectBrowserMagicFetch = async (): Promise<{
+    const tryDirectBrowserMagicFetch = async (
+      fallbackRoutes?: MtrRoute[]
+    ): Promise<{
       rails: MagicRailSegment[];
-      vehiclesCount: number;
+      lines: MagicLivemapLine[];
+      vehicles: MagicVehicleLive[];
       endpoint: string;
     } | null> => {
-      const candidates = [
-        'https://map.murs-mc.ru:8088/api/rails?dimension=0',
-        'https://map.murs-mc.ru:8088/livemap/api/rails?dimension=0',
-        ...(typeof window !== 'undefined' && window.location.protocol === 'http:'
-          ? [
-              'http://map.murs-mc.ru:8088/api/rails?dimension=0',
-              'http://map.murs-mc.ru:8088/livemap/api/rails?dimension=0',
-            ]
-          : []),
-      ];
-      for (const url of candidates) {
+      const canUseHttp =
+        typeof window === 'undefined' ||
+        window.location.protocol === 'http:' ||
+        /^capacitor:/i.test(window.location.protocol);
+      if (!canUseHttp) return null;
+
+      const fetchJsonOpt = async <T,>(url: string, timeoutMs: number): Promise<T | null> => {
         try {
           const ctrl = new AbortController();
-          const timer = window.setTimeout(() => ctrl.abort(), 3500);
+          const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
           const resp = await fetch(url, { signal: ctrl.signal });
           window.clearTimeout(timer);
-          if (!resp.ok) continue;
-          const json = await resp.json();
-          const parsed = parseMagicRailsPayload(json);
-          if (parsed.rails.length > 0) {
-            return {
-              rails: parsed.rails,
-              vehiclesCount: parsed.vehicles.length,
-              endpoint: url,
-            };
-          }
+          if (!resp.ok) return null;
+          return (await resp.json()) as T;
         } catch {
-          // try next endpoint
+          return null;
         }
+      };
+
+      const [lmJson, vehJson, rrJson, areaJson] = await Promise.all([
+        fetchJsonOpt<{ lines?: unknown[] }>('http://murs-mc.ru:8088/api/livemap/lines', 12_000),
+        fetchJsonOpt<unknown>('http://murs-mc.ru:8088/api/rails?mode=core-vehicles', 6_000),
+        fetchJsonOpt<{ rails?: Record<string, string[]> }>('http://murs-mc.ru:8088/api/rail-routes', 10_000),
+        fetchJsonOpt<{ ids?: string[] }>(
+          'http://murs-mc.ru:8088/api/rail-tiles/area?x1=-50000&z1=-60000&x2=65000&z2=35000',
+          10_000
+        ),
+      ]);
+
+      const vehicles = vehJson ? parseMagicVehiclesPayload(vehJson) : [];
+      const stopsMap = new Map(
+        (fallbackRoutes ?? [])
+          .filter((r) => r.stops.length >= 2)
+          .map((r) => [r.id.trim().toUpperCase().replace(/^0+/, '') || '0', r.stops])
+      );
+      const compact = Array.isArray(lmJson?.lines)
+        ? compactLivemapLines(lmJson.lines, stopsMap, 1.2)
+        : [];
+      const recovered =
+        compact.length > 0 || rrJson?.rails || (areaJson?.ids && areaJson.ids.length > 0)
+          ? recoverMissingMagicLines(
+              compact,
+              (fallbackRoutes ?? []).map((r) => ({
+                id: r.id,
+                name: r.name,
+                number: r.number,
+                circular: r.circular,
+                stops: r.stops,
+              })),
+              rrJson?.rails ?? {},
+              areaJson?.ids ?? []
+            )
+          : null;
+
+      const lines = parseMagicLivemapLinesPayload({ lines: recovered?.lines ?? compact });
+      const hitEndpoint =
+        lines.length > 0
+          ? 'http://murs-mc.ru:8088/api/livemap/lines'
+          : vehicles.length > 0
+          ? 'http://murs-mc.ru:8088/api/rails?mode=core-vehicles'
+          : '';
+
+      if (lines.length > 0 || vehicles.length > 0) {
+        return { rails: [], lines, vehicles, endpoint: hitEndpoint };
       }
       return null;
+    };
+
+    const tryDirectBrowserMagicVehicles = async (): Promise<MagicVehicleLive[]> => {
+      const canUseHttp =
+        typeof window === 'undefined' ||
+        window.location.protocol === 'http:' ||
+        /^capacitor:/i.test(window.location.protocol);
+      if (!canUseHttp) return [];
+      try {
+        const ctrl = new AbortController();
+        const timer = window.setTimeout(() => ctrl.abort(), 5_000);
+        const resp = await fetch('http://murs-mc.ru:8088/api/rails?mode=core-vehicles', {
+          signal: ctrl.signal,
+        });
+        window.clearTimeout(timer);
+        if (!resp.ok) return [];
+        const json = await resp.json();
+        return parseMagicVehiclesPayload(json);
+      } catch {
+        return [];
+      }
     };
 
     const applyMagicResponse = (magicRes: any) => {
@@ -1008,13 +1102,23 @@ export default function App() {
       }
       setMagicDiagnostic(typeof p.diagnostic === 'string' ? p.diagnostic : undefined);
       const parsedMagic = parseMagicRailsPayload(p);
-      if (parsedMagic.rails.length > 0) {
-        setMagicRails(parsedMagic.rails);
+      if (parsedMagic.vehicles.length > 0) {
+        setMagicVehicles(parsedMagic.vehicles);
         setMagicVehiclesCount(parsedMagic.vehicles.length);
+      }
+      if (parsedMagic.lines.length > 0) {
+        setMagicLines(parsedMagic.lines);
         setMagicMode('magic-rails-live');
         setMagicDiagnostic(undefined);
         return true;
-      } else if (p.mode === 'magic-jme-3d') {
+      }
+      if (parsedMagic.rails.length > 0) {
+        setMagicRails(parsedMagic.rails);
+        setMagicMode('magic-rails-live');
+        setMagicDiagnostic(undefined);
+        return true;
+      }
+      if (p.mode === 'magic-jme-3d') {
         setMagicMode('magic-jme-3d');
       } else {
         setMagicMode('magic-fallback');
@@ -1029,38 +1133,51 @@ export default function App() {
     ])
       .then(([srRes, depRes, magicRes]) => {
         if (cancelled) return;
-        const loadedFromProxy = applyMagicResponse(magicRes);
-        if (!loadedFromProxy) {
-          tryDirectBrowserMagicFetch()
-            .then((direct) => {
-              if (cancelled || !direct) return;
-              setMagicRails(direct.rails);
-              setMagicVehiclesCount(direct.vehiclesCount);
-              setMagicEndpoint(direct.endpoint);
-              setMagicMode('magic-rails-live');
-            })
-            .catch(() => {});
-        }
         const primaryPayload =
           srRes?.payload ??
           (magicRes?.payload?.data ? { data: magicRes.payload.data } : null);
-        if (!primaryPayload) return;
-        const depPayload = depRes?.payload as RawDeparturesPayload | undefined;
-        const depMap = parseDeparturesPayload(depPayload);
-        if (depMap.size > 0) {
-          setDeparturesMap(depMap);
-          setServerClockOffsetMs(extractServerClockOffsetMs(depPayload, Date.now()));
+        let parsedRoutes: MtrRoute[] | undefined;
+        if (primaryPayload) {
+          const depPayload = depRes?.payload as RawDeparturesPayload | undefined;
+          const depMap = parseDeparturesPayload(depPayload);
+          if (depMap.size > 0) {
+            setDeparturesMap(depMap);
+            setServerClockOffsetMs(extractServerClockOffsetMs(depPayload, Date.now()));
+          }
+          const parsed = parseMtrStationsAndRoutes(primaryPayload as RawMtrPayload, depMap);
+          if (parsed.stations.length >= 10 && parsed.routes.length >= 5) {
+            setRawStations(parsed.stations);
+            setRawRoutes(parsed.routes);
+            setMtrSource('live');
+            parsedRoutes = parsed.routes;
+          }
         }
-        const parsed = parseMtrStationsAndRoutes(primaryPayload as RawMtrPayload, depMap);
-        if (parsed.stations.length >= 10 && parsed.routes.length >= 5) {
-          setRawStations(parsed.stations);
-          setRawRoutes(parsed.routes);
-          setMtrSource('live');
+        const loadedFromProxy = applyMagicResponse(magicRes);
+        if (!loadedFromProxy) {
+          tryDirectBrowserMagicFetch(parsedRoutes)
+            .then((direct) => {
+              if (cancelled || !direct) return;
+              if (direct.lines.length > 0) {
+                setMagicLines(direct.lines);
+                setMagicMode('magic-rails-live');
+                setMagicDiagnostic(undefined);
+              } else if (direct.rails.length > 0) {
+                setMagicRails(direct.rails);
+                setMagicMode('magic-rails-live');
+                setMagicDiagnostic(undefined);
+              }
+              if (direct.vehicles.length > 0) {
+                setMagicVehicles(direct.vehicles);
+                setMagicVehiclesCount(direct.vehicles.length);
+              }
+              if (direct.endpoint) setMagicEndpoint(direct.endpoint);
+            })
+            .catch(() => {});
         }
       })
       .catch(() => {});
 
-    // Periodically refresh real MTR departures so live transit positions & wait times stay synced
+    // Periodically refresh real MTR departures so schedule-synchronized transit stays accurate
     const depRefreshId = window.setInterval(() => {
       if (isStaticHostMode()) return;
       fetchBackendJson<{ payload?: RawDeparturesPayload }>('/api/mtr/departures')
@@ -1074,11 +1191,47 @@ export default function App() {
           }
         })
         .catch(() => {});
-    }, 45_000);
+    }, 25_000);
+
+    // Poll MAGIC 1.7.1 live vehicle positions from http://murs-mc.ru:8088/api/rails?mode=core-vehicles
+    let liveVehicleFailStreak = 0;
+    let pollTick = 0;
+    const vehRefreshId = window.setInterval(() => {
+      if (cancelled) return;
+      pollTick += 1;
+      // After 4 consecutive errors, back off to every 5th tick (~17.5s) instead of stopping forever
+      if (liveVehicleFailStreak >= 4 && pollTick % 5 !== 0) return;
+      const runPoll = async () => {
+        if (!isStaticHostMode()) {
+          const res = await fetchBackendJson<{ source?: string; vehicles?: unknown[] }>('/api/magic/vehicles');
+          if (cancelled) return;
+          const parsed = parseMagicVehiclesPayload(res);
+          if (parsed.length > 0) {
+            liveVehicleFailStreak = 0;
+            setMagicVehicles(parsed);
+            setMagicVehiclesCount(parsed.length);
+            return;
+          }
+        }
+        const direct = await tryDirectBrowserMagicVehicles();
+        if (cancelled) return;
+        if (direct.length > 0) {
+          liveVehicleFailStreak = 0;
+          setMagicVehicles(direct);
+          setMagicVehiclesCount(direct.length);
+        } else {
+          liveVehicleFailStreak += 1;
+        }
+      };
+      runPoll().catch(() => {
+        liveVehicleFailStreak += 1;
+      });
+    }, 3_500);
 
     return () => {
       cancelled = true;
       window.clearInterval(depRefreshId);
+      window.clearInterval(vehRefreshId);
     };
   }, []);
 
@@ -1093,9 +1246,17 @@ export default function App() {
           if (typeof p.endpoint === 'string') setMagicEndpoint(p.endpoint);
           setMagicDiagnostic(typeof p.diagnostic === 'string' ? p.diagnostic : undefined);
           const parsedMagic = parseMagicRailsPayload(p);
-          if (parsedMagic.rails.length > 0) {
-            setMagicRails(parsedMagic.rails);
+          if (parsedMagic.vehicles.length > 0) {
+            setMagicVehicles(parsedMagic.vehicles);
             setMagicVehiclesCount(parsedMagic.vehicles.length);
+          }
+          if (parsedMagic.lines.length > 0) {
+            setMagicLines(parsedMagic.lines);
+            setMagicMode('magic-rails-live');
+            setMagicDiagnostic(undefined);
+            loaded = true;
+          } else if (parsedMagic.rails.length > 0) {
+            setMagicRails(parsedMagic.rails);
             setMagicMode('magic-rails-live');
             setMagicDiagnostic(undefined);
             loaded = true;
@@ -1105,34 +1266,46 @@ export default function App() {
         }
       }
       if (!loaded) {
-        const directUrls = [
-          'https://map.murs-mc.ru:8088/api/rails?dimension=0',
-          'https://map.murs-mc.ru:8088/livemap/api/rails?dimension=0',
-          ...(typeof window !== 'undefined' && window.location.protocol === 'http:'
-            ? [
-                'http://map.murs-mc.ru:8088/api/rails?dimension=0',
-                'http://map.murs-mc.ru:8088/livemap/api/rails?dimension=0',
-              ]
-            : []),
-        ];
-        for (const url of directUrls) {
+        const canUseHttp =
+          typeof window === 'undefined' ||
+          window.location.protocol === 'http:' ||
+          /^capacitor:/i.test(window.location.protocol);
+        if (canUseHttp) {
           try {
             const ctrl = new AbortController();
-            const timer = window.setTimeout(() => ctrl.abort(), 3500);
-            const directRes = await fetch(url, { signal: ctrl.signal });
+            const timer = window.setTimeout(() => ctrl.abort(), 10_000);
+            const linesRes = await fetch('http://murs-mc.ru:8088/api/livemap/lines', {
+              signal: ctrl.signal,
+            });
             window.clearTimeout(timer);
-            if (!directRes.ok) continue;
-            const json = await directRes.json();
-            const parsedMagic = parseMagicRailsPayload(json);
-            if (parsedMagic.rails.length > 0) {
-              setMagicRails(parsedMagic.rails);
-              setMagicVehiclesCount(parsedMagic.vehicles.length);
-              setMagicEndpoint(url);
-              setMagicMode('magic-rails-live');
-              break;
+            if (linesRes.ok) {
+              const parsedLines = parseMagicLivemapLinesPayload(await linesRes.json());
+              if (parsedLines.length > 0) {
+                setMagicLines(parsedLines);
+                setMagicEndpoint('http://murs-mc.ru:8088/api/livemap/lines');
+                setMagicMode('magic-rails-live');
+                setMagicDiagnostic(undefined);
+              }
             }
           } catch {
-            // continue to next candidate
+            // ignore
+          }
+          try {
+            const ctrl = new AbortController();
+            const timer = window.setTimeout(() => ctrl.abort(), 5_500);
+            const vehRes = await fetch('http://murs-mc.ru:8088/api/rails?mode=core-vehicles', {
+              signal: ctrl.signal,
+            });
+            window.clearTimeout(timer);
+            if (vehRes.ok) {
+              const parsedVeh = parseMagicVehiclesPayload(await vehRes.json());
+              if (parsedVeh.length > 0) {
+                setMagicVehicles(parsedVeh);
+                setMagicVehiclesCount(parsedVeh.length);
+              }
+            }
+          } catch {
+            // ignore
           }
         }
       }
@@ -1146,20 +1319,25 @@ export default function App() {
   const handleImportMagicJson = useCallback((jsonText: string): { ok: boolean; message: string } => {
     try {
       const parsed = JSON.parse(jsonText);
-      const { rails, vehicles } = parseMagicRailsPayload(parsed);
-      if (rails.length === 0) {
+      const { rails, lines, vehicles } = parseMagicRailsPayload(parsed);
+      if (rails.length === 0 && lines.length === 0 && vehicles.length === 0) {
         return {
           ok: false,
           message: 'В файле не найдены трассировки линий транспорта.',
         };
       }
-      setMagicRails(rails);
-      setMagicVehiclesCount(vehicles.length);
+      if (lines.length > 0) setMagicLines(lines);
+      if (rails.length > 0) setMagicRails(rails);
+      if (vehicles.length > 0) {
+        setMagicVehicles(vehicles);
+        setMagicVehiclesCount(vehicles.length);
+      }
       setMagicMode('magic-rails-imported');
       setMagicDiagnostic(undefined);
+      const trackCount = lines.length > 0 ? lines.length : rails.length;
       return {
         ok: true,
-        message: `Загружено ${rails.length} участков трасс${vehicles.length ? ` и ${vehicles.length} ед. транспорта` : ''}.`,
+        message: `Загружено ${trackCount} трасс${vehicles.length ? ` и ${vehicles.length} ед. транспорта` : ''}.`,
       };
     } catch {
       return { ok: false, message: 'Не удалось прочитать файл маршрутов.' };
@@ -3933,6 +4111,7 @@ export default function App() {
           stations={stations}
           routes={routes}
           departuresMap={departuresMap}
+          magicVehicles={magicVehicles}
           serverClockOffsetMs={serverClockOffsetMs}
           activeRoute={activeRoute}
           pointA={pointA}
@@ -3999,7 +4178,7 @@ export default function App() {
 
       {/* Brief auto-fading Esc hint in Photo Mode (no persistent buttons) */}
       {photoMode && photoHintVisible && (
-        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50">
+        <div className="fixed murs-top-safe-4 left-1/2 -translate-x-1/2 z-50">
           <div
             role="status"
             onClick={() => setPhotoMode(false)}
@@ -4359,7 +4538,7 @@ export default function App() {
           <aside
             aria-label="Панель навигации и поиска"
             style={isMobileViewport ? { height: `${mobileComputedHeightPx}px` } : undefined}
-            className={`fixed z-40 sm:z-20 inset-x-0 bottom-0 sm:inset-auto sm:top-4 sm:left-4 sm:bottom-4 flex items-start ${
+            className={`fixed z-40 sm:z-20 inset-x-0 bottom-0 sm:inset-auto murs-sidebar-desktop flex items-start ${
               mobileDragging
                 ? ''
                 : 'transition-[height,transform] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]'
@@ -4369,7 +4548,7 @@ export default function App() {
                 : 'sm:-translate-x-[calc(100%+16px)] sm:pointer-events-auto'
             }`}
           >
-            <div className="w-full sm:w-[380px] h-full flex flex-col rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#1E2027] border-t sm:border border-neutral-200/90 dark:border-neutral-700/80 shadow-[0_-8px_32px_rgba(0,0,0,0.16)] sm:shadow-[0_8px_32px_rgba(0,0,0,0.14)] overflow-hidden pointer-events-auto murs-anim-slide-right">
+            <div className="w-full sm:w-[380px] h-full flex flex-col rounded-t-3xl sm:rounded-2xl murs-pb-safe sm:pb-0 bg-white dark:bg-[#1E2027] border-t sm:border border-neutral-200/90 dark:border-neutral-700/80 shadow-[0_-8px_32px_rgba(0,0,0,0.16)] sm:shadow-[0_8px_32px_rgba(0,0,0,0.14)] overflow-hidden pointer-events-auto murs-anim-slide-right">
               {/* Mobile Touch-Draggable Slider Grab Handle Bar */}
               <div
                 onPointerDown={handleSheetPointerDown}
@@ -5056,7 +5235,7 @@ export default function App() {
           type="button"
           onClick={() => setSidebarOpen(true)}
           aria-label="Открыть панель поиска и маршрутов"
-          className="hidden sm:flex fixed top-4 left-4 z-30 h-10 px-3.5 rounded-xl bg-white dark:bg-[#22252C] border border-neutral-200/90 dark:border-neutral-700/80 shadow-md items-center gap-2 text-xs font-bold text-neutral-900 dark:text-white murs-anim-slide-right"
+          className="hidden sm:flex fixed murs-top-safe-4 murs-left-safe-3 z-30 h-10 px-3.5 rounded-xl bg-white dark:bg-[#22252C] border border-neutral-200/90 dark:border-neutral-700/80 shadow-md items-center gap-2 text-xs font-bold text-neutral-900 dark:text-white murs-anim-slide-right"
         >
           <span
             className="w-6 h-6 rounded-md bg-sky-50/90 dark:bg-sky-950/45 border border-sky-200/80 dark:border-sky-500/25 flex items-center justify-center shrink-0 p-0.5"

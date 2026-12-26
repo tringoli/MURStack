@@ -5,16 +5,21 @@ import {
   SERVER_GROUND_Y,
   smoothMagic3DPath,
 } from './geometry';
+import { pickBestLivemapSegment, type MagicStopCoord } from './magicRailGraph';
 
 /**
- * Raw MAGIC API (MTR Addon for General Improvement and Customisation / JME)
- * rail segment schema served by `http://map.murs-mc.ru:8088/api/rails?dimension=0`.
+ * Raw MAGIC API (MTR Addon for General Improvement and Customisation 1.7.x / JME)
+ * rail segment schema served by `http://map.murs-mc.ru:8088/api/rails?dimension=0`
+ * or `/mtr/api/map/rails?dimension=0`.
  */
-export interface MagicRailPointRaw {
-  x: number;
-  y?: number;
-  z: number;
-}
+export type MagicRailPointRaw =
+  | {
+      x: number;
+      y?: number;
+      z: number;
+    }
+  | [number, number]
+  | [number, number, number];
 
 export interface MagicConnectedNodeRaw {
   routes?: Array<string | number>;
@@ -23,8 +28,11 @@ export interface MagicConnectedNodeRaw {
 export interface MagicRailSegment {
   id?: string;
   curvePoints?: MagicRailPointRaw[];
+  points?: MagicRailPointRaw[];
   position1?: MagicRailPointRaw;
   position2?: MagicRailPointRaw;
+  pos1?: MagicRailPointRaw;
+  pos2?: MagicRailPointRaw;
   /** Optional MTR 4 / MAGIC rail end tangents (degrees or radians) for exact curve reconstruction */
   angle1?: number;
   angle2?: number;
@@ -34,16 +42,41 @@ export interface MagicRailSegment {
   routes?: Array<string | number>;
   speedLimit1?: number;
   speedLimit2?: number;
+  speedLimit?: number;
+}
+
+export interface MagicVehicleCarLive {
+  x: number;
+  y: number;
+  z: number;
+  angle?: number;
 }
 
 export interface MagicVehicleLive {
   id?: string;
   routeId?: string;
+  routeNumber?: string;
+  color?: string;
+  nextStop?: string;
+  destination?: string;
   x: number;
   y: number;
   z: number;
   angle?: number;
   speedKmh?: number;
+  speedLimitKmh?: number;
+  carCount?: number;
+  cars?: MagicVehicleCarLive[];
+  updatedAtMs?: number;
+}
+
+export interface MagicLivemapLine {
+  id: string;
+  name?: string;
+  number?: string;
+  color?: string;
+  circular?: boolean;
+  path: Array<[number, number]>;
 }
 
 export interface MagicTraceResult {
@@ -53,6 +86,39 @@ export interface MagicTraceResult {
   routesSmoothedFromMagic3D: number;
   totalRoutes: number;
   liveVehiclesCount: number;
+}
+
+function readMagicPoint(
+  raw: MagicRailPointRaw | unknown
+): { x: number; y: number | null; z: number } | null {
+  if (!raw) return null;
+  if (Array.isArray(raw)) {
+    if (raw.length === 2) {
+      const x = Number(raw[0]);
+      const z = Number(raw[1]);
+      if (Number.isFinite(x) && Number.isFinite(z)) return { x, y: null, z };
+      return null;
+    }
+    if (raw.length >= 3) {
+      const x = Number(raw[0]);
+      const y = Number(raw[1]);
+      const z = Number(raw[2]);
+      if (Number.isFinite(x) && Number.isFinite(z)) {
+        return { x, y: Number.isFinite(y) ? y : null, z };
+      }
+      return null;
+    }
+    return null;
+  }
+  if (typeof raw === 'object') {
+    const rec = raw as Record<string, unknown>;
+    const x = Number(rec.x);
+    const z = Number(rec.z);
+    if (!Number.isFinite(x) || !Number.isFinite(z)) return null;
+    const rawY = rec.y !== undefined && rec.y !== null ? Number(rec.y) : NaN;
+    return { x, y: Number.isFinite(rawY) ? rawY : null, z };
+  }
+  return null;
 }
 
 export function normalizeMagicId(value: string | number | null | undefined): string {
@@ -70,63 +136,50 @@ function angleToUnitVec2D(rawAngle: number): { dx: number; dz: number } {
 
 export function extractMagicRailPoints3D(rail: MagicRailSegment): WorldPoint3D[] {
   const pts: WorldPoint3D[] = [];
-  const p1 = rail.position1;
-  const p2 = rail.position2;
-  const y1Raw = Number(p1?.y);
-  const y2Raw = Number(p2?.y);
-  const hasEndY1 = Number.isFinite(y1Raw);
-  const hasEndY2 = Number.isFinite(y2Raw);
-  const fallbackY1 = hasEndY1 ? y1Raw : hasEndY2 ? y2Raw : SERVER_GROUND_Y;
-  const fallbackY2 = hasEndY2 ? y2Raw : hasEndY1 ? y1Raw : SERVER_GROUND_Y;
+  const p1 = readMagicPoint(rail.position1 ?? rail.pos1);
+  const p2 = readMagicPoint(rail.position2 ?? rail.pos2);
+  const hasEndY1 = p1?.y !== null && p1?.y !== undefined;
+  const hasEndY2 = p2?.y !== null && p2?.y !== undefined;
+  const fallbackY1 = hasEndY1 ? (p1!.y as number) : hasEndY2 ? (p2!.y as number) : SERVER_GROUND_Y;
+  const fallbackY2 = hasEndY2 ? (p2!.y as number) : hasEndY1 ? (p1!.y as number) : SERVER_GROUND_Y;
 
-  if (Array.isArray(rail.curvePoints) && rail.curvePoints.length >= 2) {
-    const total = rail.curvePoints.length;
+  const rawCurve =
+    Array.isArray(rail.curvePoints) && rail.curvePoints.length >= 2
+      ? rail.curvePoints
+      : Array.isArray(rail.points) && rail.points.length >= 2
+      ? rail.points
+      : null;
+
+  if (rawCurve && rawCurve.length >= 2) {
+    const total = rawCurve.length;
     for (let idx = 0; idx < total; idx++) {
-      const pt = rail.curvePoints[idx];
-      const x = Number(pt?.x);
-      const z = Number(pt?.z);
-      const rawY = pt?.y !== undefined && pt?.y !== null ? Number(pt.y) : NaN;
+      const pt = readMagicPoint(rawCurve[idx]);
+      if (!pt) continue;
       // MAGIC `/api/rails` curvePoints frequently omit `y` — interpolate from position1.y -> position2.y
       // so underground metro & elevated viaduct curves stay at their true Y and stitch cleanly!
       const u = total > 1 ? idx / (total - 1) : 0;
-      const y = Number.isFinite(rawY) ? rawY : fallbackY1 + (fallbackY2 - fallbackY1) * u;
-      if (Number.isFinite(x) && Number.isFinite(z)) {
-        const prev = pts[pts.length - 1];
-        if (!prev || Math.hypot(x - prev.x, z - prev.z) >= 0.25 || Math.abs(y - prev.y) >= 0.25) {
-          pts.push({ x, y, z });
-        }
+      const y = pt.y !== null ? pt.y : fallbackY1 + (fallbackY2 - fallbackY1) * u;
+      const prev = pts[pts.length - 1];
+      if (!prev || Math.hypot(pt.x - prev.x, pt.z - prev.z) >= 0.25 || Math.abs(y - prev.y) >= 0.25) {
+        pts.push({ x: pt.x, y, z: pt.z });
       }
     }
     // Always preserve exact last curvePoint for zero-gap endpoint stitching
-    const lastRaw = rail.curvePoints[total - 1];
-    const lx = Number(lastRaw?.x);
-    const lz = Number(lastRaw?.z);
-    if (Number.isFinite(lx) && Number.isFinite(lz) && pts.length >= 1) {
-      const ly =
-        lastRaw?.y !== undefined && lastRaw?.y !== null && Number.isFinite(Number(lastRaw.y))
-          ? Number(lastRaw.y)
-          : fallbackY2;
+    const lastRaw = readMagicPoint(rawCurve[total - 1]);
+    if (lastRaw && pts.length >= 1) {
+      const ly = lastRaw.y !== null ? lastRaw.y : fallbackY2;
       const prev = pts[pts.length - 1];
-      if (Math.hypot(lx - prev.x, lz - prev.z) > 0.05) {
-        pts.push({ x: lx, y: ly, z: lz });
+      if (Math.hypot(lastRaw.x - prev.x, lastRaw.z - prev.z) > 0.05) {
+        pts.push({ x: lastRaw.x, y: ly, z: lastRaw.z });
       }
     }
   }
   if (pts.length >= 2) return pts;
 
-  const x1 = Number(p1?.x);
-  const z1 = Number(p1?.z);
-  const x2 = Number(p2?.x);
-  const z2 = Number(p2?.z);
-  if (
-    Number.isFinite(x1) &&
-    Number.isFinite(z1) &&
-    Number.isFinite(x2) &&
-    Number.isFinite(z2)
-  ) {
-    const y1 = Number.isFinite(Number(p1?.y)) ? Number(p1?.y) : SERVER_GROUND_Y;
-    const y2 = Number.isFinite(Number(p2?.y)) ? Number(p2?.y) : SERVER_GROUND_Y;
-    const dist = Math.hypot(x2 - x1, z2 - z1);
+  if (p1 && p2) {
+    const y1 = p1.y !== null ? p1.y : SERVER_GROUND_Y;
+    const y2 = p2.y !== null ? p2.y : SERVER_GROUND_Y;
+    const dist = Math.hypot(p2.x - p1.x, p2.z - p1.z);
 
     // If MAGIC provides end headings (angle1/angle2 or facing1/facing2), reconstruct block-exact cubic Bezier!
     const rawA1 = Number.isFinite(Number(rail.angle1))
@@ -144,23 +197,23 @@ export function extractMagicRailPoints3D(rail: MagicRailSegment): WorldPoint3D[]
       const t1 = angleToUnitVec2D(rawA1);
       const t2 = angleToUnitVec2D(rawA2);
       // Orient tangents toward the opposite endpoint
-      const chordX = (x2 - x1) / dist;
-      const chordZ = (z2 - z1) / dist;
+      const chordX = (p2.x - p1.x) / dist;
+      const chordZ = (p2.z - p1.z) / dist;
       const s1 = t1.dx * chordX + t1.dz * chordZ >= 0 ? 1 : -1;
       const s2 = t2.dx * -chordX + t2.dz * -chordZ >= 0 ? 1 : -1;
       const handle = dist * 0.35;
-      const c1x = x1 + t1.dx * s1 * handle;
-      const c1z = z1 + t1.dz * s1 * handle;
-      const c2x = x2 + t2.dx * s2 * handle;
-      const c2z = z2 + t2.dz * s2 * handle;
+      const c1x = p1.x + t1.dx * s1 * handle;
+      const c1z = p1.z + t1.dz * s1 * handle;
+      const c2x = p2.x + t2.dx * s2 * handle;
+      const c2z = p2.z + t2.dz * s2 * handle;
 
       const steps = Math.max(4, Math.min(48, Math.ceil(dist / 2)));
       const sampled: WorldPoint3D[] = [];
       for (let i = 0; i <= steps; i++) {
         const u = i / steps;
         const omu = 1 - u;
-        const bx = omu * omu * omu * x1 + 3 * omu * omu * u * c1x + 3 * omu * u * u * c2x + u * u * u * x2;
-        const bz = omu * omu * omu * z1 + 3 * omu * omu * u * c1z + 3 * omu * u * u * c2z + u * u * u * z2;
+        const bx = omu * omu * omu * p1.x + 3 * omu * omu * u * c1x + 3 * omu * u * u * c2x + u * u * u * p2.x;
+        const bz = omu * omu * omu * p1.z + 3 * omu * omu * u * c1z + 3 * omu * u * u * c2z + u * u * u * p2.z;
         const by = y1 + (y2 - y1) * u;
         sampled.push({
           x: Math.round(bx * 10) / 10,
@@ -172,8 +225,8 @@ export function extractMagicRailPoints3D(rail: MagicRailSegment): WorldPoint3D[]
     }
 
     return [
-      { x: x1, y: y1, z: z1 },
-      { x: x2, y: y2, z: z2 },
+      { x: p1.x, y: y1, z: p1.z },
+      { x: p2.x, y: y2, z: p2.z },
     ];
   }
 
@@ -287,24 +340,374 @@ export function getRouteIdsForMagicRail(rail: MagicRailSegment): string[] {
   return Array.from(out);
 }
 
-/**
- * Parses a raw MAGIC API `/api/rails` JSON payload (either wrapped in `{ data: ... }` or direct).
- */
-export function parseMagicRailsPayload(raw: unknown): {
-  rails: MagicRailSegment[];
-  vehicles: MagicVehicleLive[];
-} {
-  if (!raw || typeof raw !== 'object') {
-    return { rails: [], vehicles: [] };
+function extractRecordArray(obj: Record<string, unknown>, keys: string[]): unknown[] {
+  for (const key of keys) {
+    const val = obj[key];
+    if (Array.isArray(val)) return val;
+    if (val && typeof val === 'object' && !Array.isArray(val)) {
+      const entries = Object.values(val as Record<string, unknown>);
+      if (entries.length > 0 && entries.every((item) => item && typeof item === 'object')) {
+        return entries;
+      }
+    }
   }
+  return [];
+}
+
+function parseSingleMagicVehicle(
+  raw: unknown,
+  fallbackId?: string,
+  nowMs = Date.now()
+): MagicVehicleLive | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const rec = raw as Record<string, unknown>;
+
+  // Parse optional multi-car positions (MAGIC 1.7.x / MTR 4 train payloads)
+  const rawCars = Array.isArray(rec.cars)
+    ? rec.cars
+    : Array.isArray(rec.carPositions)
+    ? rec.carPositions
+    : Array.isArray(rec.carriages)
+    ? rec.carriages
+    : [];
+  const cars: MagicVehicleCarLive[] = [];
+  for (const c of rawCars) {
+    if (!c || typeof c !== 'object') continue;
+    const crec = c as Record<string, unknown>;
+    const cp = readMagicPoint(crec.position ?? crec.pos ?? crec.coords ?? crec);
+    if (!cp) continue;
+    const cAngleRaw = crec.angle ?? crec.heading ?? crec.yaw ?? crec.rotation;
+    const cAngle = cAngleRaw !== undefined && Number.isFinite(Number(cAngleRaw)) ? Number(cAngleRaw) : undefined;
+    cars.push({
+      x: cp.x,
+      y: cp.y !== null ? cp.y : SERVER_GROUND_Y,
+      z: cp.z,
+      angle: cAngle,
+    });
+  }
+
+  const posPt =
+    readMagicPoint(rec.position ?? rec.pos ?? rec.coords ?? rec) ??
+    (cars.length > 0 ? { x: cars[0].x, y: cars[0].y, z: cars[0].z } : null);
+  if (!posPt) return null;
+
+  const rawRouteId =
+    rec.routeId ?? rec.route_id ?? rec.routeHexId ?? rec.lineId ?? rec.hexId ?? rec.route;
+  const routeId =
+    rawRouteId !== undefined && rawRouteId !== null
+      ? typeof rawRouteId === 'object'
+        ? normalizeMagicId(
+            ((rawRouteId as Record<string, unknown>).id ??
+              (rawRouteId as Record<string, unknown>).hexId) as string | number | undefined
+          )
+        : normalizeMagicId(rawRouteId as string | number)
+      : undefined;
+
+  // Skip idle depot trains with zero routeId (MAGIC 1.7.1 emits "0000000000000000")
+  if (routeId && /^0+$/.test(routeId)) return null;
+
+  // Forward heading: prefer MAGIC 1.7.1 upcoming `track` vector (always points in direction of travel,
+  // unlike `bearing` which may reflect reverse cab orientation), then `cars[0] -> position`, then `bearing`
+  let angle: number | undefined;
+  const rawTrack = Array.isArray(rec.track) ? rec.track : [];
+  if (rawTrack.length >= 2) {
+    const t0 = readMagicPoint(rawTrack[0]);
+    for (let i = 1; i < rawTrack.length; i++) {
+      const ti = readMagicPoint(rawTrack[i]);
+      if (t0 && ti && Math.hypot(ti.x - t0.x, ti.z - t0.z) >= 0.4) {
+        angle = Math.atan2(ti.z - t0.z, ti.x - t0.x);
+        break;
+      }
+    }
+  }
+  if (angle === undefined && cars.length >= 1) {
+    const dx = posPt.x - cars[0].x;
+    const dz = posPt.z - cars[0].z;
+    if (Math.hypot(dx, dz) >= 0.4) {
+      angle = Math.atan2(dz, dx);
+    }
+  }
+  if (angle === undefined) {
+    const rawAngle = rec.angle ?? rec.heading ?? rec.yaw ?? rec.rotation ?? rec.facing ?? rec.bearing;
+    if (rawAngle !== undefined && rawAngle !== null && Number.isFinite(Number(rawAngle))) {
+      const num = Number(rawAngle);
+      angle = Math.abs(num) > Math.PI * 2 + 0.05 ? (num * Math.PI) / 180 : num;
+    }
+  }
+
+  const rawSpeedKmhField = rec.speedKmh ?? rec.speed_kmh ?? rec.speedKph;
+  const rawSpeedField = rec.speed ?? rec.velocity;
+  let speedKmh: number | undefined;
+  if (rawSpeedKmhField !== undefined && Number.isFinite(Number(rawSpeedKmhField))) {
+    speedKmh = Math.max(0, Number(rawSpeedKmhField));
+  } else if (rawSpeedField !== undefined && Number.isFinite(Number(rawSpeedField))) {
+    const sp = Number(rawSpeedField);
+    // MAGIC 1.7.1 `speed` in `/api/rails?mode=core-vehicles` is blocks/ms -> multiply by 3600 for km/h
+    speedKmh = sp > 0 && sp < 0.25 ? Math.round(sp * 3600 * 10) / 10 : Math.max(0, sp);
+  }
+
+  const rawSpeedLimit = rec.speedLimitKmh ?? rec.speedLimit;
+  const speedLimitKmh =
+    rawSpeedLimit !== undefined && Number.isFinite(Number(rawSpeedLimit))
+      ? Number(rawSpeedLimit)
+      : undefined;
+
+  const rawId = rec.id ?? rec.vehicleId ?? rec.trainId ?? fallbackId;
+  const id = rawId !== undefined && rawId !== null && String(rawId).trim() ? String(rawId) : undefined;
+
+  const rawRouteNumber = rec.lineNumber ?? rec.routeNumber ?? rec.number;
+  const routeNumber =
+    rawRouteNumber !== undefined && rawRouteNumber !== null && String(rawRouteNumber).trim()
+      ? String(rawRouteNumber).trim()
+      : undefined;
+
+  const rawColor = rec.lineColor ?? rec.color;
+  let color: string | undefined;
+  if (typeof rawColor === 'number' && Number.isFinite(rawColor) && rawColor > 0) {
+    color = `#${Math.round(rawColor).toString(16).padStart(6, '0')}`;
+  } else if (typeof rawColor === 'string' && /^#[0-9a-f]{3,6}$/i.test(rawColor.trim())) {
+    color = rawColor.trim();
+  }
+
+  const rawNextStop = rec.nextStation ?? rec.nextStop ?? rec.nextStationName;
+  const nextStop =
+    typeof rawNextStop === 'string' && rawNextStop.trim() ? rawNextStop.trim() : undefined;
+
+  const rawDest = rec.destination;
+  const destination =
+    typeof rawDest === 'string' && rawDest.trim() ? rawDest.trim() : undefined;
+
+  const rawCarCount = rec.carCount ?? rec.carsCount ?? rec.numCars;
+  const carCount =
+    cars.length > 0
+      ? cars.length
+      : rawCarCount !== undefined && Number.isFinite(Number(rawCarCount))
+      ? Math.max(1, Math.round(Number(rawCarCount)))
+      : undefined;
+
+  return {
+    id,
+    routeId: routeId || undefined,
+    routeNumber,
+    color,
+    nextStop,
+    destination,
+    x: posPt.x,
+    y: posPt.y !== null ? posPt.y : SERVER_GROUND_Y,
+    z: posPt.z,
+    angle,
+    speedKmh,
+    speedLimitKmh,
+    carCount,
+    cars: cars.length > 0 ? cars : undefined,
+    updatedAtMs: nowMs,
+  };
+}
+
+/**
+ * Parses MAGIC 1.7.1 `/api/livemap/lines` (raw nested segments or server-simplified single segments).
+ */
+export function parseMagicLivemapLinesPayload(raw: unknown): MagicLivemapLine[] {
+  if (!raw || typeof raw !== 'object') return [];
   const obj = raw as Record<string, unknown>;
   const inner =
-    obj.data && typeof obj.data === 'object' ? (obj.data as Record<string, unknown>) : obj;
+    obj.data && typeof obj.data === 'object' && !Array.isArray(obj.data)
+      ? (obj.data as Record<string, unknown>)
+      : obj;
+  const rawLines = Array.isArray(inner.lines) ? inner.lines : Array.isArray(raw) ? raw : [];
+  const result: MagicLivemapLine[] = [];
 
-  const rawRails = Array.isArray(inner.rails)
-    ? inner.rails
-    : Array.isArray(inner.tracks)
-    ? inner.tracks
+  for (const item of rawLines) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const id = typeof rec.id === 'string' ? rec.id.trim() : '';
+    if (!id) continue;
+    const rawStops: MagicStopCoord[] = [];
+    if (Array.isArray(rec.stops)) {
+      for (const s of rec.stops) {
+        if (!s || typeof s !== 'object') continue;
+        const sr = s as Record<string, unknown>;
+        const x = Number(sr.x);
+        const z = Number(sr.z);
+        if (Number.isFinite(x) && Number.isFinite(z)) {
+          rawStops.push({
+            x,
+            y: Number.isFinite(Number(sr.y)) ? Number(sr.y) : undefined,
+            z,
+          });
+        }
+      }
+    }
+    const bestSeg = pickBestLivemapSegment(rec.path, rawStops.length >= 2 ? rawStops : undefined);
+    if (bestSeg.length < 2) continue;
+    const rawColor = rec.color;
+    const color =
+      typeof rawColor === 'number' && Number.isFinite(rawColor) && rawColor > 0
+        ? `#${Math.round(rawColor).toString(16).padStart(6, '0')}`
+        : typeof rawColor === 'string' && /^#[0-9a-f]{3,6}$/i.test(rawColor.trim())
+        ? rawColor.trim()
+        : undefined;
+    result.push({
+      id,
+      name: typeof rec.name === 'string' ? rec.name : undefined,
+      number: rec.number !== undefined ? String(rec.number) : undefined,
+      color,
+      circular: Boolean(rec.circular),
+      path: bestSeg,
+    });
+  }
+  return result;
+}
+
+/**
+ * Applies exact MAGIC 1.7.1 `/api/livemap/lines` polylines onto matching MTR routes,
+ * interpolating true 3D elevation `y` from the route's real platform coordinates.
+ */
+export function applyMagicLivemapLinesToRoutes(
+  routes: MtrRoute[],
+  lines: MagicLivemapLine[]
+): { routes: MtrRoute[]; matchedCount: number } {
+  if (lines.length === 0) return { routes, matchedCount: 0 };
+  const lineById = new Map<string, MagicLivemapLine>();
+  for (const line of lines) {
+    const key = normalizeMagicId(line.id);
+    if (key) lineById.set(key, line);
+  }
+
+  let matchedCount = 0;
+  const nextRoutes = routes.map((route) => {
+    const matched = lineById.get(normalizeMagicId(route.id));
+    if (!matched || matched.path.length < 2) return route;
+    matchedCount++;
+
+    // Sample stop Y elevations along nearest vertices of the exact MAGIC polyline
+    const pts2D: WorldPoint[] = matched.path.map(([x, z]) => ({ x, z }));
+    const cumLen = new Float64Array(pts2D.length);
+    for (let i = 1; i < pts2D.length; i++) {
+      cumLen[i] =
+        cumLen[i - 1] + Math.hypot(pts2D[i].x - pts2D[i - 1].x, pts2D[i].z - pts2D[i - 1].z);
+    }
+
+    const anchors: Array<{ dist: number; y: number }> = [];
+    if (route.stops.length > 0) {
+      let searchFrom = 0;
+      for (const stop of route.stops) {
+        const sy = Number.isFinite(stop.y) ? stop.y : SERVER_GROUND_Y;
+        let bestIdx = searchFrom;
+        let bestD2 = Infinity;
+        for (let i = searchFrom; i < pts2D.length; i++) {
+          const dx = pts2D[i].x - stop.x;
+          const dz = pts2D[i].z - stop.z;
+          const d2 = dx * dx + dz * dz;
+          if (d2 < bestD2) {
+            bestD2 = d2;
+            bestIdx = i;
+          }
+        }
+        if (bestD2 <= 220 * 220) {
+          anchors.push({ dist: cumLen[bestIdx], y: sy });
+          searchFrom = bestIdx;
+        }
+      }
+    }
+
+    const pts3D: WorldPoint3D[] = pts2D.map((p, idx) => {
+      let y = route.stops[0]?.y ?? SERVER_GROUND_Y;
+      if (anchors.length === 1) {
+        y = anchors[0].y;
+      } else if (anchors.length >= 2) {
+        const d = cumLen[idx];
+        if (d <= anchors[0].dist) {
+          y = anchors[0].y;
+        } else if (d >= anchors[anchors.length - 1].dist) {
+          y = anchors[anchors.length - 1].y;
+        } else {
+          for (let a = 1; a < anchors.length; a++) {
+            if (d <= anchors[a].dist) {
+              const span = anchors[a].dist - anchors[a - 1].dist;
+              const u = span > 0.01 ? (d - anchors[a - 1].dist) / span : 0;
+              y = anchors[a - 1].y + (anchors[a].y - anchors[a - 1].y) * u;
+              break;
+            }
+          }
+        }
+      }
+      return { x: p.x, y: Math.round(y * 10) / 10, z: p.z };
+    });
+
+    return {
+      ...route,
+      tracedPath: pts2D,
+      tracedPath3D: pts3D,
+      magicTraced: true,
+      magicSmoothed: true,
+      corridorOffset: 0,
+    };
+  });
+
+  return { routes: nextRoutes, matchedCount };
+}
+
+/**
+ * Parses a raw MAGIC 1.7.x live vehicles JSON payload (`/api/rails?mode=core-vehicles`,
+ * `/api/vehicles`, `/api/trains`, `/mtr/api/map/vehicles`, or vehicles embedded in `/api/rails`).
+ */
+export function parseMagicVehiclesPayload(raw: unknown, nowMs = Date.now()): MagicVehicleLive[] {
+  if (!raw) return [];
+  let entries: Array<[string | undefined, unknown]> = [];
+  if (Array.isArray(raw)) {
+    entries = raw.map((item, idx) => [String(idx), item]);
+  } else if (typeof raw === 'object') {
+    const obj = raw as Record<string, unknown>;
+    const inner =
+      obj.data && typeof obj.data === 'object' && !Array.isArray(obj.data)
+        ? (obj.data as Record<string, unknown>)
+        : obj;
+    const rawList = Array.isArray(obj.data)
+      ? obj.data
+      : extractRecordArray(inner, ['vehicles', 'trains']);
+    if (rawList.length > 0) {
+      entries = rawList.map((item, idx) => [String(idx), item]);
+    } else if (inner.vehicles && typeof inner.vehicles === 'object' && !Array.isArray(inner.vehicles)) {
+      entries = Object.entries(inner.vehicles as Record<string, unknown>);
+    } else if (inner.trains && typeof inner.trains === 'object' && !Array.isArray(inner.trains)) {
+      entries = Object.entries(inner.trains as Record<string, unknown>);
+    }
+  }
+
+  const vehicles: MagicVehicleLive[] = [];
+  for (const [key, item] of entries) {
+    const parsed = parseSingleMagicVehicle(item, key, nowMs);
+    if (parsed) vehicles.push(parsed);
+  }
+  return vehicles;
+}
+
+/**
+ * Parses a raw MAGIC API 1.7.x `/api/rails` or `/api/livemap/lines` JSON payload
+ * (array, direct object, or `{ data: ... }`).
+ */
+export function parseMagicRailsPayload(raw: unknown, nowMs = Date.now()): {
+  rails: MagicRailSegment[];
+  lines: MagicLivemapLine[];
+  vehicles: MagicVehicleLive[];
+} {
+  if (!raw) {
+    return { rails: [], lines: [], vehicles: [] };
+  }
+  const rawRails: unknown[] = Array.isArray(raw)
+    ? raw
+    : typeof raw === 'object'
+    ? (() => {
+        const obj = raw as Record<string, unknown>;
+        const inner =
+          obj.data && typeof obj.data === 'object' && !Array.isArray(obj.data)
+            ? (obj.data as Record<string, unknown>)
+            : obj;
+        return Array.isArray(obj.data)
+          ? obj.data
+          : extractRecordArray(inner, ['rails', 'tracks']);
+      })()
     : [];
 
   const rails: MagicRailSegment[] = [];
@@ -316,30 +719,40 @@ export function parseMagicRailsPayload(raw: unknown): {
     }
   }
 
-  const rawVehicles = Array.isArray(inner.vehicles) ? inner.vehicles : [];
-  const vehicles: MagicVehicleLive[] = [];
-  for (const v of rawVehicles) {
-    if (!v || typeof v !== 'object') continue;
-    const rec = v as Record<string, unknown>;
-    const x = Number(rec.x ?? (rec.position as Record<string, unknown> | undefined)?.x);
-    const z = Number(rec.z ?? (rec.position as Record<string, unknown> | undefined)?.z);
-    const y = Number(rec.y ?? (rec.position as Record<string, unknown> | undefined)?.y ?? SERVER_GROUND_Y);
-    if (Number.isFinite(x) && Number.isFinite(z)) {
-      vehicles.push({
-        id: rec.id !== undefined ? String(rec.id) : undefined,
-        routeId: rec.routeId !== undefined ? normalizeMagicId(String(rec.routeId)) : undefined,
-        x,
-        y: Number.isFinite(y) ? y : SERVER_GROUND_Y,
-        z,
-        angle: Number.isFinite(Number(rec.angle)) ? Number(rec.angle) : undefined,
-        speedKmh: Number.isFinite(Number(rec.speedKmh ?? rec.speed))
-          ? Number(rec.speedKmh ?? rec.speed)
-          : undefined,
-      });
-    }
-  }
+  const lines = parseMagicLivemapLinesPayload(raw);
+  const vehicles = parseMagicVehiclesPayload(raw, nowMs);
+  return { rails, lines, vehicles };
+}
 
-  return { rails, vehicles };
+/**
+ * Smoothly interpolates live MAGIC vehicle positions between polling snapshots so trains,
+ * trams, trolleybuses, and buses glide continuously along their real trajectories.
+ * Large jumps (> 240 blocks) snap immediately to avoid warping across the map.
+ */
+export function interpolateMagicVehiclePosition(
+  prev: { x: number; y: number; z: number; angle?: number } | undefined,
+  next: MagicVehicleLive,
+  t01: number
+): { x: number; y: number; z: number; angle?: number } {
+  const clamped = Math.max(0, Math.min(1, t01));
+  if (!prev) return { x: next.x, y: next.y, z: next.z, angle: next.angle };
+  const jump = Math.hypot(next.x - prev.x, next.z - prev.z);
+  if (jump > 240) {
+    return { x: next.x, y: next.y, z: next.z, angle: next.angle };
+  }
+  let angle = next.angle;
+  if (prev.angle !== undefined && next.angle !== undefined) {
+    let diff = next.angle - prev.angle;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    angle = prev.angle + diff * clamped;
+  }
+  return {
+    x: prev.x + (next.x - prev.x) * clamped,
+    y: prev.y + (next.y - prev.y) * clamped,
+    z: prev.z + (next.z - prev.z) * clamped,
+    angle,
+  };
 }
 
 interface RailEdge {
@@ -438,13 +851,18 @@ export function traceRoutesFromMagicRails(
     return out;
   };
 
+  const pointHasExplicitY = (p?: MagicRailPointRaw): boolean => {
+    if (!p) return false;
+    if (Array.isArray(p)) {
+      return p.length >= 3 && Number.isFinite(Number(p[1]));
+    }
+    return p.y !== undefined && Number.isFinite(Number(p.y));
+  };
+
   const railHasExplicitY = (rail: MagicRailSegment): boolean => {
-    if (rail.position1?.y !== undefined && Number.isFinite(Number(rail.position1.y))) return true;
-    if (rail.position2?.y !== undefined && Number.isFinite(Number(rail.position2.y))) return true;
-    if (
-      Array.isArray(rail.curvePoints) &&
-      rail.curvePoints.some((p) => p?.y !== undefined && Number.isFinite(Number(p.y)))
-    ) {
+    if (pointHasExplicitY(rail.position1)) return true;
+    if (pointHasExplicitY(rail.position2)) return true;
+    if (Array.isArray(rail.curvePoints) && rail.curvePoints.some(pointHasExplicitY)) {
       return true;
     }
     return false;
@@ -1010,4 +1428,25 @@ export function connectBidirectionalRouteTermini(
       tracedPath3D: merged3D,
     };
   });
+}
+
+/**
+ * Detects outdated, sparse stop-to-stop route overrides saved before full
+ * MAGIC / core-rails tracks were available so they never mask exact server geometry.
+ * Legitimate manual edits to dense real tracks are preserved.
+ */
+export function isStaleCoarseRouteOverride(
+  overridePoints: readonly WorldPoint[],
+  route: Pick<MtrRoute, 'magicTraced' | 'tracedPath' | 'stops'>
+): boolean {
+  if (!route.magicTraced || !route.tracedPath || route.tracedPath.length < 2) {
+    return false;
+  }
+  const ovLen = overridePoints.length;
+  const stopsLen = route.stops.length;
+  const realLen = route.tracedPath.length;
+  if (ovLen > stopsLen + 4) {
+    return false;
+  }
+  return realLen >= Math.max(Math.ceil(ovLen * 1.6), Math.ceil(stopsLen * 1.5));
 }

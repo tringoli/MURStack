@@ -9,5 +9,12 @@
     "allowMixedContent": true,
     "captureInput": false,
     "backgroundColor": "#F4F2EA"
+  },
+  "plugins": {
+    "StatusBar": {
+      "overlaysWebView": false,
+      "backgroundColor": "#FFFFFF",
+      "style": "LIGHT"
+    }
   }
 }

@@ -42,19 +42,20 @@ interface MapControlsProps {
 }
 
 function computeScaleBar(zoom: number): { blocks: number; px: number; label: string } {
+  const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 0.42;
   const candidates = [2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000];
   const targetPx = 88;
   let best = candidates[0];
   let bestDiff = Infinity;
   for (const c of candidates) {
-    const px = c * zoom;
+    const px = c * safeZoom;
     const diff = Math.abs(px - targetPx);
     if (diff < bestDiff) {
       bestDiff = diff;
       best = c;
     }
   }
-  const px = Math.max(36, Math.min(130, Math.round(best * zoom)));
+  const px = Math.max(36, Math.min(130, Math.round(best * safeZoom)));
   const label = best >= 1000 ? `${best / 1000} км` : `${best} м`;
   return { blocks: best, px, label };
 }
@@ -88,7 +89,7 @@ export const MapControls: React.FC<MapControlsProps> = ({
     <>
       {/* Top-Right Controls: Map Style, Layers, Theme, and dedicated Map Editor entry button */}
       {!isEditorMode && (
-        <div className="fixed top-3 right-3 sm:top-4 sm:right-4 z-30 flex items-center gap-1 sm:gap-2 murs-anim-slide-down">
+        <div className="fixed murs-top-safe-3 murs-right-safe-3 z-30 flex items-center gap-1 sm:gap-2 murs-anim-slide-down">
           <div
             role="group"
             aria-label="Режим отображения карты"
@@ -253,7 +254,7 @@ export const MapControls: React.FC<MapControlsProps> = ({
 
       {/* Right-Side Zoom / 3D / Compass Stack */}
       {showInteractiveControls && (
-        <div className="fixed right-3 sm:right-4 top-1/2 -translate-y-1/2 z-20 flex flex-col gap-2">
+        <div className="fixed murs-right-safe-3 top-1/2 -translate-y-1/2 z-20 flex flex-col gap-2">
           <div className="flex flex-col gap-2 murs-anim-slide-left">
           <div className="flex flex-col rounded-xl bg-white/95 dark:bg-[#22252C]/95 backdrop-blur-sm border border-neutral-200/90 dark:border-neutral-700/80 shadow-[0_2px_12px_rgba(0,0,0,0.08)] overflow-hidden">
             <button
@@ -318,7 +319,7 @@ export const MapControls: React.FC<MapControlsProps> = ({
 
       {/* Bottom-Right Compact Scale Bar */}
       {showInteractiveControls && (
-        <div className="fixed bottom-4 right-4 z-20 hidden sm:flex items-center gap-3 px-3 py-1.5 rounded-xl bg-white/90 dark:bg-[#22252C]/90 backdrop-blur-sm border border-neutral-200/80 dark:border-neutral-700/80 shadow-sm text-xs text-neutral-600 dark:text-neutral-300 murs-anim-slide-up">
+        <div className="fixed murs-bottom-safe-4 murs-right-safe-3 z-20 hidden sm:flex items-center gap-3 px-3 py-1.5 rounded-xl bg-white/90 dark:bg-[#22252C]/90 backdrop-blur-sm border border-neutral-200/80 dark:border-neutral-700/80 shadow-sm text-xs text-neutral-600 dark:text-neutral-300 murs-anim-slide-up">
           {insolationEnabled && (
             <>
               <span className="font-semibold text-amber-600 dark:text-amber-400">Инсоляция</span>
@@ -351,12 +352,26 @@ export const MapControls: React.FC<MapControlsProps> = ({
               </span>
             </>
           )}
-          <div className="flex items-center gap-2">
-            <div
-              className="h-2 border-b-2 border-l-2 border-r-2 border-neutral-700 dark:border-neutral-300 transition-[width] duration-200 ease-out"
-              style={{ width: `${scale.px}px` }}
-            />
-            <span className="font-mono tabular-nums font-medium">{scale.label}</span>
+          <div className="flex items-center gap-2 shrink-0 text-neutral-800 dark:text-neutral-100">
+            <svg
+              aria-hidden="true"
+              width={scale.px}
+              height={9}
+              viewBox={`0 0 ${scale.px} 9`}
+              className="block shrink-0 transition-[width] duration-200 ease-out"
+            >
+              <path
+                d={`M1 0V7.5H${scale.px - 1}V0`}
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="square"
+                strokeLinejoin="miter"
+              />
+            </svg>
+            <span className="font-mono tabular-nums font-medium text-neutral-700 dark:text-neutral-200 whitespace-nowrap">
+              {scale.label}
+            </span>
           </div>
           <span className="text-neutral-300 dark:text-neutral-600" aria-hidden="true">
             |

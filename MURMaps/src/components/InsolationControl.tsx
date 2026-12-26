@@ -73,7 +73,7 @@ export const InsolationControl: React.FC<InsolationControlProps> = ({
   return (
     <section
       aria-label="Панель инсоляции и солнечных теней"
-      className="fixed bottom-16 right-3 sm:right-4 z-30 w-[calc(100vw-24px)] max-w-[356px] rounded-2xl bg-white/95 dark:bg-[#1E222A]/95 backdrop-blur-md border border-neutral-200/90 dark:border-neutral-700/80 shadow-[0_8px_28px_rgba(0,0,0,0.14)] p-4 text-neutral-900 dark:text-neutral-100 select-none origin-bottom-right murs-anim-slide-up"
+      className="fixed murs-bottom-safe-16 murs-right-safe-3 z-30 w-[calc(100vw-24px)] max-w-[356px] rounded-2xl bg-white/95 dark:bg-[#1E222A]/95 backdrop-blur-md border border-neutral-200/90 dark:border-neutral-700/80 shadow-[0_8px_28px_rgba(0,0,0,0.14)] p-4 text-neutral-900 dark:text-neutral-100 select-none origin-bottom-right murs-anim-slide-up"
     >
       {/* Header Row */}
       <div className="flex items-start justify-between gap-3 pb-3 border-b border-neutral-200/80 dark:border-neutral-700/70">

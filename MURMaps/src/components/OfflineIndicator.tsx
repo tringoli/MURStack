@@ -22,7 +22,7 @@ export const OfflineIndicator: React.FC = () => {
   return (
     <div
       role="status"
-      className="fixed bottom-4 right-4 z-50 flex items-center gap-2 rounded-xl bg-amber-500 px-3 py-1.5 text-xs font-semibold text-neutral-950 shadow-lg"
+      className="fixed murs-bottom-safe-4 murs-right-safe-3 z-50 flex items-center gap-2 rounded-xl bg-amber-500 px-3 py-1.5 text-xs font-semibold text-neutral-950 shadow-lg"
     >
       <WifiOff className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
       <span>Офлайн-режим — используются сохранённые данные</span>

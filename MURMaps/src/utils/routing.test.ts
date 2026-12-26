@@ -13,9 +13,12 @@ import {
   computeTransitRoutes,
   formatDistanceRu,
   formatDurationRu,
+  sliceRealRouteTrackForLeg,
 } from './routing';
 import {
+  buildActiveRouteFilter,
   computeActiveVehiclesOnRoute,
+  doesVehicleMatchActiveRoute,
   formatLocalTimeRu,
   getNextDepartureWaitSec,
   parseLocalTimeInputToEpochMs,
@@ -337,6 +340,177 @@ test('Real MTR departures parser applies per-group deviation and scheduleSync al
   // Local time helper round-trips HH:MM cleanly
   const customEpoch = parseLocalTimeInputToEpochMs('08:45', at1200);
   assert.equal(formatLocalTimeRu(customEpoch), '08:45');
+});
+
+test('Active route filter shows only vehicles on used lines and hides all on walk-only routes', () => {
+  assert.equal(doesVehicleMatchActiveRoute(buildActiveRouteFilter(null), 'abcd', 'metro', '1'), true);
+
+  const transitFilter = buildActiveRouteFilter({
+    id: 't1',
+    mode: 'transit',
+    totalDurationSec: 600,
+    totalDistanceBlocks: 2000,
+    walkingDistanceBlocks: 0,
+    transfers: 1,
+    summary: 'M1 → 61',
+    legs: [
+      {
+        type: 'transit',
+        fromName: 'A',
+        toName: 'B',
+        durationSec: 300,
+        distanceBlocks: 1000,
+        points: [],
+        routeId: '00ABCD1234',
+        routeNumber: '1',
+        transportKind: 'metro',
+        instruction: '',
+      },
+      {
+        type: 'transit',
+        fromName: 'B',
+        toName: 'C',
+        durationSec: 300,
+        distanceBlocks: 1000,
+        points: [],
+        routeId: 'EF5678',
+        routeNumber: '61',
+        transportKind: 'bus',
+        instruction: '',
+      },
+    ],
+  });
+
+  assert.equal(doesVehicleMatchActiveRoute(transitFilter, 'abcd1234', 'metro', '99'), true);
+  assert.equal(doesVehicleMatchActiveRoute(transitFilter, 'other-dir', 'bus', '61'), true);
+  assert.equal(doesVehicleMatchActiveRoute(transitFilter, 'bus-1-id', 'bus', '1'), false);
+  assert.equal(doesVehicleMatchActiveRoute(transitFilter, 'bus-58', 'bus', '58'), false);
+
+  const walkFilter = buildActiveRouteFilter({
+    id: 'w1',
+    mode: 'walk',
+    totalDurationSec: 300,
+    totalDistanceBlocks: 1200,
+    walkingDistanceBlocks: 1200,
+    transfers: 0,
+    summary: 'Пешком',
+    legs: [
+      {
+        type: 'walk',
+        fromName: 'A',
+        toName: 'B',
+        durationSec: 300,
+        distanceBlocks: 1200,
+        points: [],
+        instruction: '',
+      },
+    ],
+  });
+  assert.equal(doesVehicleMatchActiveRoute(walkFilter, 'abcd1234', 'metro', '1'), false);
+});
+
+test('sliceRealRouteTrackForLeg slices real curved polylines, handles reversed tracks, and falls back when sparse', () => {
+  const realTrack = [
+    { x: 0, z: 0 },
+    { x: 40, z: 35 },
+    { x: 80, z: 45 },
+    { x: 100, z: 0 },
+    { x: 140, z: -40 },
+    { x: 200, z: 0 },
+  ];
+  const baseRoute = {
+    id: 'r-real',
+    name: 'Линия 2',
+    shortName: '2',
+    number: 'M2',
+    color: '#009959',
+    kind: 'metro' as const,
+    stops: [
+      { stationId: 'a', name: 'A', x: 0, y: 40, z: 0, dwellMs: 10000 },
+      { stationId: 'b', name: 'B', x: 100, y: 40, z: 0, dwellMs: 10000 },
+      { stationId: 'c', name: 'C', x: 200, y: 40, z: 0, dwellMs: 10000 },
+    ],
+    segmentDurationsMs: [30000, 30000],
+    headwaySec: 120,
+    circular: false,
+    corridorOffset: 0,
+    tracedPath: realTrack,
+    magicTraced: true,
+  };
+
+  const fwd = sliceRealRouteTrackForLeg(baseRoute, [
+    { x: 0, z: 0 },
+    { x: 100, z: 0 },
+    { x: 200, z: 0 },
+  ]);
+  assert.ok(fwd);
+  assert.equal(fwd!.matchedPairs, 2);
+  assert.equal(fwd!.points.length, 6);
+  assert.deepEqual(fwd!.points[1], { x: 40, z: 35 });
+
+  const rev = sliceRealRouteTrackForLeg(
+    { ...baseRoute, tracedPath: [...realTrack].reverse() },
+    [
+      { x: 0, z: 0 },
+      { x: 100, z: 0 },
+      { x: 200, z: 0 },
+    ]
+  );
+  assert.ok(rev);
+  assert.equal(rev!.matchedPairs, 2);
+  assert.deepEqual(rev!.points[0], { x: 0, z: 0 });
+  assert.deepEqual(rev!.points[rev!.points.length - 1], { x: 200, z: 0 });
+
+  assert.equal(
+    sliceRealRouteTrackForLeg({ ...baseRoute, tracedPath: undefined }, [
+      { x: 0, z: 0 },
+      { x: 100, z: 0 },
+      { x: 200, z: 0 },
+    ]),
+    null
+  );
+  assert.equal(
+    sliceRealRouteTrackForLeg(
+      { ...baseRoute, tracedPath: [{ x: 0, z: 0 }, { x: 200, z: 0 }] },
+      [
+        { x: 0, z: 0 },
+        { x: 100, z: 0 },
+        { x: 200, z: 0 },
+      ]
+    ),
+    null
+  );
+
+  // Regression: station sitting on a 1,700m straight tunnel segment (like Новые Дома on M2 ЛС-БР)
+  // must project onto the segment instead of missing vertices > maxSnapDist and falling back to chords.
+  const sparseTunnelRoute = {
+    ...baseRoute,
+    tracedPath: [
+      { x: 13506, z: 1275 },
+      { x: 13508, z: 1737 },
+      { x: 13519, z: 1822 },
+      { x: 13548, z: 1904 },
+      { x: 13634, z: 2028 },
+      { x: 14835, z: 3228 },
+      { x: 14884, z: 3257 },
+      { x: 15016, z: 3271 },
+    ],
+  };
+  const m2Slice = sliceRealRouteTrackForLeg(sparseTunnelRoute, [
+    { x: 13531, z: 1440 }, // Дворец Спорта (inside 462m platform segment)
+    { x: 14092, z: 2516 }, // Новые Дома (669m from [13634,2028] and 1028m from [14835,3228])
+    { x: 15034, z: 3263 }, // Брестская
+  ]);
+  assert.ok(m2Slice);
+  assert.equal(m2Slice!.matchedPairs, 2);
+  assert.ok(
+    m2Slice!.points.some((p) => p.x === 13548 && p.z === 1904),
+    'must preserve real bend around Улица Прогретых Гоев instead of drawing a straight chord'
+  );
+  assert.ok(
+    m2Slice!.points.some((p) => p.x === 14884 && p.z === 3257),
+    'must preserve real bend entering Брестская'
+  );
 });
 
 

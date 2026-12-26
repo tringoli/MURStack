@@ -8,8 +8,11 @@ import {VitePWA} from 'vite-plugin-pwa';
 
 const rootDir = path.dirname(fileURLToPath(import.meta.url));
 
-export default defineConfig(() => {
-  const rawBase = process.env.VITE_BASE_PATH || './';
+export default defineConfig(({command}) => {
+  const isBuild = command === 'build';
+  const rawBase = isBuild
+    ? process.env.VITE_BASE_PATH || './'
+    : process.env.VITE_BASE_PATH || '/';
   const manifestBase = rawBase.startsWith('/')
     ? rawBase.endsWith('/')
       ? rawBase
@@ -69,6 +72,7 @@ export default defineConfig(() => {
           maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           globIgnores: ['**/data/murs-edits.json', '**/assets/aistudio/**'],
+          navigateFallbackDenylist: [/^\/api\//, /^\/data\//, /^\/assets\//],
           runtimeCaching: [
             {
               urlPattern: /\/data\/murs-edits\.json$/i,
@@ -131,8 +135,7 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
-          type: 'module',
+          enabled: false,
         },
       }),
       // Copies src/assets into dist/ so root-relative URLs like
@@ -182,6 +185,7 @@ export default defineConfig(() => {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify—file watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',
+      ...(process.env.DISABLE_HMR === 'true' ? {ws: false as const} : {}),
       // Disable file watching when DISABLE_HMR is true to save CPU during agent edits.
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
     },

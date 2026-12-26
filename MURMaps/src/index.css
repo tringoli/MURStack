@@ -5,6 +5,10 @@
   :root {
     --font-sans: 'Manrope', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    --murs-sat: env(safe-area-inset-top, 0px);
+    --murs-sab: env(safe-area-inset-bottom, 0px);
+    --murs-sal: env(safe-area-inset-left, 0px);
+    --murs-sar: env(safe-area-inset-right, 0px);
   }
 
   html,
@@ -16,6 +20,79 @@
     padding: 0;
     overflow: hidden;
     font-family: var(--font-sans);
+  }
+}
+
+/* Safe-area utilities for Android status bar / gesture navigation bar and notched screens */
+.murs-top-safe-3 {
+  top: calc(0.75rem + var(--murs-sat));
+}
+
+.murs-top-safe-4 {
+  top: calc(1rem + var(--murs-sat));
+}
+
+.murs-right-safe-3 {
+  right: calc(0.75rem + var(--murs-sar));
+}
+
+.murs-left-safe-3 {
+  left: calc(0.75rem + var(--murs-sal));
+}
+
+.murs-bottom-safe-4 {
+  bottom: calc(1rem + var(--murs-sab));
+}
+
+.murs-bottom-safe-16 {
+  bottom: calc(4rem + var(--murs-sab));
+}
+
+.murs-pt-safe {
+  padding-top: var(--murs-sat);
+}
+
+.murs-pb-safe {
+  padding-bottom: var(--murs-sab);
+}
+
+.murs-editor-header {
+  padding-top: calc(0.5rem + var(--murs-sat));
+  padding-left: calc(0.625rem + var(--murs-sal));
+  padding-right: calc(0.625rem + var(--murs-sar));
+  min-height: calc(3.5rem + var(--murs-sat));
+}
+
+@media (min-width: 640px) {
+  .murs-top-safe-3 {
+    top: calc(1rem + var(--murs-sat));
+  }
+
+  .murs-right-safe-3 {
+    right: calc(1rem + var(--murs-sar));
+  }
+
+  .murs-left-safe-3 {
+    left: calc(1rem + var(--murs-sal));
+  }
+
+  .murs-editor-header {
+    padding-top: var(--murs-sat);
+    padding-left: calc(0.75rem + var(--murs-sal));
+    padding-right: calc(0.75rem + var(--murs-sar));
+    height: calc(3.5rem + var(--murs-sat));
+  }
+
+  .murs-editor-drawer {
+    top: calc(68px + var(--murs-sat));
+    bottom: calc(1rem + var(--murs-sab));
+    left: calc(1rem + var(--murs-sal));
+  }
+
+  .murs-sidebar-desktop {
+    top: calc(1rem + var(--murs-sat));
+    bottom: calc(1rem + var(--murs-sab));
+    left: calc(1rem + var(--murs-sal));
   }
 }
 

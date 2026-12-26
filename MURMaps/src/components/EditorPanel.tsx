@@ -1121,7 +1121,7 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
       {/* Top Yandex Map Editor Command Bar */}
       <header
         aria-label="Панель инструментов редактора карты"
-        className="fixed top-0 left-0 right-0 min-h-14 sm:h-14 py-2 sm:py-0 z-30 bg-white dark:bg-[#1E2027] border-b border-neutral-200 dark:border-neutral-700/80 shadow-[0_2px_12px_rgba(0,0,0,0.06)] px-2.5 sm:px-3 flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-2 gap-y-1.5 murs-anim-slide-down"
+        className="fixed top-0 left-0 right-0 murs-editor-header pb-2 sm:pb-0 z-30 bg-white dark:bg-[#1E2027] border-b border-neutral-200 dark:border-neutral-700/80 shadow-[0_2px_12px_rgba(0,0,0,0.06)] flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-2 gap-y-1.5 murs-anim-slide-down"
       >
         {/* Zone 1: Back to Map & Editor Brand */}
         <div className="flex items-center gap-2 shrink-0">
@@ -1278,7 +1278,7 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
       {isSelectingSynthesisArea && editorTool === 'synthesis' && (
         <div
           role="status"
-          className="fixed bottom-4 left-1/2 -translate-x-1/2 z-30 max-w-[calc(100vw-24px)]"
+          className="fixed murs-bottom-safe-4 left-1/2 -translate-x-1/2 z-30 max-w-[calc(100vw-24px)]"
         >
           <div className="px-3.5 py-2 rounded-2xl bg-neutral-900/95 text-white border border-[#FFCC00]/60 shadow-[0_8px_28px_rgba(0,0,0,0.28)] flex items-center gap-2.5 text-xs font-semibold murs-anim-slide-up">
             <span className="text-[#FFCC00] truncate">
@@ -1321,7 +1321,7 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
           type="button"
           onClick={() => setDrawerOpen(true)}
           aria-label="Свойства редактора"
-          className="sm:hidden fixed bottom-4 left-3 z-30 min-h-[44px] px-4 rounded-2xl bg-white dark:bg-[#1E2027] border border-neutral-200/90 dark:border-neutral-700/80 shadow-[0_6px_24px_rgba(0,0,0,0.16)] flex items-center gap-2 text-xs font-bold text-neutral-950 dark:text-white murs-anim-slide-up"
+          className="sm:hidden fixed murs-bottom-safe-4 murs-left-safe-3 z-30 min-h-[44px] px-4 rounded-2xl bg-white dark:bg-[#1E2027] border border-neutral-200/90 dark:border-neutral-700/80 shadow-[0_6px_24px_rgba(0,0,0,0.16)] flex items-center gap-2 text-xs font-bold text-neutral-950 dark:text-white murs-anim-slide-up"
         >
           <Building2 className="w-4 h-4 text-[#FC3F1D]" aria-hidden="true" />
           <span>Свойства</span>
@@ -1331,7 +1331,7 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
       {/* Contextual Object Inspector Drawer (Desktop left drawer / Mobile bottom sheet) */}
       <aside
         aria-label="Свойства объекта в редакторе"
-        className={`fixed inset-x-0 bottom-0 sm:inset-auto sm:top-[68px] sm:left-4 sm:bottom-4 z-30 sm:z-20 flex transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+        className={`fixed inset-x-0 bottom-0 sm:inset-auto murs-editor-drawer z-30 sm:z-20 flex transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] ${
           drawerOpen
             ? 'translate-y-0 sm:translate-x-0'
             : 'translate-y-full sm:translate-y-0 sm:-translate-x-[calc(100%+16px)] pointer-events-none sm:pointer-events-auto'
@@ -1340,7 +1340,7 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
         <div
           className={`${
             editorTool === 'synthesis' ? 'sm:w-[356px]' : 'sm:w-[332px]'
-          } w-full max-h-[66vh] sm:max-h-none sm:h-full rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#1E2027] border border-neutral-200/90 dark:border-neutral-700/80 shadow-[0_-8px_32px_rgba(0,0,0,0.16)] sm:shadow-[0_8px_32px_rgba(0,0,0,0.12)] flex flex-col overflow-hidden pointer-events-auto transition-[width] duration-200 ease-out murs-anim-slide-right`}
+          } w-full max-h-[66vh] sm:max-h-none sm:h-full rounded-t-3xl sm:rounded-2xl murs-pb-safe sm:pb-0 bg-white dark:bg-[#1E2027] border border-neutral-200/90 dark:border-neutral-700/80 shadow-[0_-8px_32px_rgba(0,0,0,0.16)] sm:shadow-[0_8px_32px_rgba(0,0,0,0.12)] flex flex-col overflow-hidden pointer-events-auto transition-[width] duration-200 ease-out murs-anim-slide-right`}
         >
           <div className="px-4 py-3 border-b border-neutral-200/80 dark:border-neutral-700/80 flex items-center justify-between gap-2">
             <div className="text-xs font-bold text-neutral-900 dark:text-white truncate">

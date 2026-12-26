@@ -404,6 +404,14 @@ export interface RouteEndpoint {
   buildingId?: string;
 }
 
+export interface RouteAlternativeOption {
+  routeId: string;
+  routeNumber: string;
+  routeName: string;
+  routeColor: string;
+  transportKind: TransportKind;
+}
+
 export interface RouteLeg {
   type: 'walk' | 'sim' | 'auto' | 'transit' | 'transfer';
   fromName: string;
@@ -422,6 +430,8 @@ export interface RouteLeg {
   transportKind?: TransportKind;
   stopsCount?: number;
   stopNames?: string[];
+  directionName?: string;
+  alternativeRoutes?: RouteAlternativeOption[];
   instruction: string;
 }
 

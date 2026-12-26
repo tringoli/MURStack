@@ -850,6 +850,191 @@ export function computeStreetRoute(
   };
 }
 
+/**
+ * Slices a route's real physical polyline (`route.tracedPath`) to match a transit leg's
+ * sequence of stops (`stopPts`). Handles circular wrap-around, reversed livemap tracks,
+ * and per-segment sanity checks so it never jumps across depot detours.
+ * Returns `null` when the route has no usable real trace (caller falls back to simplified stop-to-stop).
+ */
+export function sliceRealRouteTrackForLeg(
+  route: MtrRoute | undefined | null,
+  stopPts: WorldPoint[],
+  maxSnapDist = 260
+): { points: WorldPoint[]; matchedPairs: number; totalPairs: number; distanceBlocks: number } | null {
+  if (!route || !route.tracedPath || route.tracedPath.length < 2 || stopPts.length < 2) {
+    return null;
+  }
+  const rawTrack = route.tracedPath;
+  if (rawTrack.length <= 2 && stopPts.length > 2) return null;
+
+  interface SegmentProjection {
+    segIdx: number;
+    t: number;
+    pt: WorldPoint;
+    arcPos: number;
+    dist: number;
+  }
+
+  const trySlice = (track: WorldPoint[]) => {
+    const n = track.length;
+    const segCount = n - 1;
+    const cumLen = new Array<number>(n).fill(0);
+    for (let i = 1; i < n; i++) {
+      cumLen[i] = cumLen[i - 1] + Math.hypot(track[i].x - track[i - 1].x, track[i].z - track[i - 1].z);
+    }
+    const totalLen = cumLen[n - 1];
+    if (totalLen <= 0.5 || segCount <= 0) {
+      return { points: [] as WorldPoint[], matchedPairs: 0, totalPairs: stopPts.length - 1, distanceBlocks: 0 };
+    }
+
+    const projectAtOrAfter = (
+      pt: WorldPoint,
+      minArc: number,
+      allowWrap: boolean
+    ): SegmentProjection | null => {
+      let best: SegmentProjection | null = null;
+      let bestDist2 = maxSnapDist * maxSnapDist;
+      const eps = 1e-3;
+
+      for (let i = 0; i < segCount; i++) {
+        const a = track[i];
+        const b = track[i + 1];
+        const vx = b.x - a.x;
+        const vz = b.z - a.z;
+        const segLen2 = vx * vx + vz * vz;
+        const segLen = Math.sqrt(segLen2);
+        let t = segLen2 > 1e-6 ? ((pt.x - a.x) * vx + (pt.z - a.z) * vz) / segLen2 : 0;
+        if (t < 0) t = 0;
+        else if (t > 1) t = 1;
+
+        let arcPos = cumLen[i] + t * segLen;
+        if (arcPos + eps < minArc) {
+          if (!allowWrap) {
+            // Still allow clamping to minArc when the segment itself spans across minArc
+            if (cumLen[i + 1] + eps >= minArc && segLen > 1e-6) {
+              const clampedT = Math.min(1, Math.max(0, (minArc - cumLen[i]) / segLen));
+              const cx = a.x + clampedT * vx;
+              const cz = a.z + clampedT * vz;
+              const d2 = (cx - pt.x) * (cx - pt.x) + (cz - pt.z) * (cz - pt.z);
+              if (d2 <= bestDist2) {
+                bestDist2 = d2;
+                best = {
+                  segIdx: i,
+                  t: clampedT,
+                  pt: { x: cx, z: cz },
+                  arcPos: cumLen[i] + clampedT * segLen,
+                  dist: Math.sqrt(d2),
+                };
+              }
+            }
+            continue;
+          }
+          // Circular wrap-around is allowed; evaluate below normally
+        }
+
+        const px = a.x + t * vx;
+        const pz = a.z + t * vz;
+        const d2 = (px - pt.x) * (px - pt.x) + (pz - pt.z) * (pz - pt.z);
+        if (d2 < bestDist2) {
+          bestDist2 = d2;
+          best = {
+            segIdx: i,
+            t,
+            pt: { x: px, z: pz },
+            arcPos,
+            dist: Math.sqrt(d2),
+          };
+        }
+      }
+      return best;
+    };
+
+    const extractSubPolyline = (from: SegmentProjection, to: SegmentProjection): WorldPoint[] => {
+      const seg: WorldPoint[] = [from.pt];
+      if (to.arcPos >= from.arcPos) {
+        for (let k = from.segIdx + 1; k <= to.segIdx; k++) {
+          seg.push(track[k]);
+        }
+      } else if (route.circular) {
+        for (let k = from.segIdx + 1; k < n; k++) {
+          seg.push(track[k]);
+        }
+        for (let k = 0; k <= to.segIdx; k++) {
+          seg.push(track[k]);
+        }
+      }
+      seg.push(to.pt);
+      return seg;
+    };
+
+    const appendPt = (arr: WorldPoint[], p: WorldPoint) => {
+      const last = arr[arr.length - 1];
+      if (!last || Math.hypot(p.x - last.x, p.z - last.z) >= 0.3) {
+        arr.push({ x: p.x, z: p.z });
+      }
+    };
+
+    const firstHit = projectAtOrAfter(stopPts[0], 0, false);
+    const out: WorldPoint[] = [];
+    let matchedPairs = 0;
+    let prevHit: SegmentProjection | null = firstHit;
+
+    for (let s = 0; s < stopPts.length - 1; s++) {
+      const aPt = stopPts[s];
+      const bPt = stopPts[s + 1];
+      const straightDist = Math.hypot(bPt.x - aPt.x, bPt.z - aPt.z);
+
+      const aHit = prevHit ?? projectAtOrAfter(aPt, 0, Boolean(route.circular));
+      if (!aHit) {
+        appendPt(out, aPt);
+        appendPt(out, bPt);
+        prevHit = null;
+        continue;
+      }
+
+      const bHit = projectAtOrAfter(bPt, aHit.arcPos, Boolean(route.circular));
+      if (!bHit || Math.abs(bHit.arcPos - aHit.arcPos) < 0.5) {
+        appendPt(out, aPt);
+        appendPt(out, bPt);
+        prevHit = bHit;
+        continue;
+      }
+
+      const seg = extractSubPolyline(aHit, bHit);
+      const segLen = polylineDist2D(seg);
+      const maxAllowedLen = Math.max(straightDist * 4.5 + 320, 650);
+      if (seg.length >= 2 && segLen <= maxAllowedLen) {
+        for (const p of seg) appendPt(out, p);
+        matchedPairs++;
+        prevHit = bHit;
+      } else {
+        appendPt(out, aPt);
+        appendPt(out, bPt);
+        prevHit = null;
+      }
+    }
+
+    return {
+      points: out,
+      matchedPairs,
+      totalPairs: stopPts.length - 1,
+      distanceBlocks: polylineDist2D(out),
+    };
+  };
+
+  const fwd = trySlice(rawTrack);
+  if (fwd.matchedPairs === fwd.totalPairs && fwd.points.length >= 2) {
+    return fwd;
+  }
+  const revTrack = [...rawTrack].reverse();
+  const rev = trySlice(revTrack);
+  const best = rev.matchedPairs > fwd.matchedPairs ? rev : fwd;
+  if (best.matchedPairs > 0 && best.points.length >= 2) {
+    return best;
+  }
+  return null;
+}
+
 interface TransitEdge {
   to: string;
   costSec: number;
@@ -1243,6 +1428,14 @@ export function computeTransitRoutes(
             0,
             rt.stops.findIndex((s) => s.name === leg.fromName)
           );
+          // Upgrade leg polyline from stop-to-stop fallback to real MAGIC/core-rails curved track
+          const realSlice = sliceRealRouteTrackForLeg(rt, leg.points);
+          if (realSlice && realSlice.points.length >= 2) {
+            leg.points = realSlice.points;
+            if (realSlice.matchedPairs === realSlice.totalPairs && realSlice.distanceBlocks > 1) {
+              leg.distanceBlocks = Math.round(realSlice.distanceBlocks);
+            }
+          }
           const nextDep = getNextDepartureWaitSec(
             rt,
             stopIdx,
