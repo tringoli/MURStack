@@ -32,7 +32,7 @@ export default defineConfig(({command}) => {
           'pwa-192x192.png',
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
-          'assets/aistudio/____________8ba2e7f1.png',
+          'murmaps-logo.png',
         ],
         manifest: {
           id: manifestBase,
@@ -71,17 +71,23 @@ export default defineConfig(({command}) => {
         workbox: {
           maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          globIgnores: ['**/data/murs-edits.json', '**/assets/aistudio/**'],
+          globIgnores: [
+            '**/data/murs-edits.json',
+            '**/data/mtr-stations-and-routes.json',
+            '**/data/mtr-departures.json',
+            '**/data/magic-tracks.json',
+            '**/assets/aistudio/**',
+          ],
           navigateFallbackDenylist: [/^\/api\//, /^\/data\//, /^\/assets\//],
           runtimeCaching: [
             {
-              urlPattern: /\/data\/murs-edits\.json$/i,
+              urlPattern: /\/data\/(?:murs-edits|mtr-stations-and-routes|mtr-departures|magic-tracks)\.json$/i,
               handler: 'NetworkFirst',
               options: {
-                cacheName: 'murmaps-repo-edits',
+                cacheName: 'murmaps-static-data',
                 networkTimeoutSeconds: 5,
                 expiration: {
-                  maxEntries: 4,
+                  maxEntries: 8,
                   maxAgeSeconds: 60 * 60 * 24 * 7,
                 },
                 cacheableResponse: {
@@ -90,13 +96,13 @@ export default defineConfig(({command}) => {
               },
             },
             {
-              urlPattern: /^https:\/\/raw\.githubusercontent\.com\/tringoli\/MURStack\/.*murs-edits\.json$/i,
+              urlPattern: /^https:\/\/raw\.githubusercontent\.com\/tringoli\/MURStack\/.*(?:murs-edits|mtr-stations-and-routes|mtr-departures|magic-tracks)\.json$/i,
               handler: 'NetworkFirst',
               options: {
-                cacheName: 'murmaps-github-raw-edits',
+                cacheName: 'murmaps-github-raw-data',
                 networkTimeoutSeconds: 5,
                 expiration: {
-                  maxEntries: 4,
+                  maxEntries: 8,
                   maxAgeSeconds: 60 * 60 * 24 * 7,
                 },
                 cacheableResponse: {
@@ -166,11 +172,22 @@ export default defineConfig(({command}) => {
             return;
           }
           const distDir = path.resolve(rootDir, 'dist');
-          const repoEditsFile = path.resolve(rootDir, 'data/murs-edits.json');
-          if (fs.existsSync(distDir) && fs.existsSync(repoEditsFile)) {
+          const dataDir = path.resolve(rootDir, 'data');
+          if (fs.existsSync(distDir) && fs.existsSync(dataDir)) {
             const distDataDir = path.resolve(distDir, 'data');
-            fs.mkdirSync(distDataDir, {recursive: true});
-            fs.copyFileSync(repoEditsFile, path.resolve(distDataDir, 'murs-edits.json'));
+            const staticFiles = [
+              'murs-edits.json',
+              'mtr-stations-and-routes.json',
+              'mtr-departures.json',
+              'magic-tracks.json',
+            ];
+            for (const fileName of staticFiles) {
+              const srcFile = path.resolve(dataDir, fileName);
+              if (fs.existsSync(srcFile)) {
+                fs.mkdirSync(distDataDir, {recursive: true});
+                fs.copyFileSync(srcFile, path.resolve(distDataDir, fileName));
+              }
+            }
           }
         },
       },

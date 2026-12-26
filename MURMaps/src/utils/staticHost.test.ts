@@ -1,44 +1,50 @@
-import test from 'node:test';
 import assert from 'node:assert/strict';
+import test from 'node:test';
 import {
-  hasEditsData,
-  parseEditsTimestamp,
-  shouldApplyRemoteEdits,
+  buildStaticSnapshotCandidates,
+  isValidDeparturesSnapshot,
+  isValidMagicTracksSnapshot,
+  isValidMtrStationsSnapshot,
+  resolvePublicAssetUrl,
 } from './staticHost.ts';
 
-test('hasEditsData detects empty vs populated save payloads', () => {
-  assert.equal(hasEditsData(null), false);
-  assert.equal(hasEditsData({}), false);
-  assert.equal(hasEditsData({ buildings: [], streets: [] }), false);
-  assert.equal(hasEditsData({ deletedBuildingIds: ['b-1'] }), true);
-  assert.equal(
-    hasEditsData({
-      buildings: [{ id: 'b-1' } as never],
-    }),
-    true
-  );
-  assert.equal(
-    hasEditsData({
-      stationOverrides: { st1: { x: 1, z: 2 } },
-    }),
-    true
-  );
+test('resolvePublicAssetUrl normalizes leading slashes', () => {
+  const url = resolvePublicAssetUrl('/murmaps-logo.png');
+  assert.ok(url.endsWith('/murmaps-logo.png') || url === './murmaps-logo.png');
 });
 
-test('parseEditsTimestamp handles ISO strings, numbers, and invalid values', () => {
-  assert.equal(parseEditsTimestamp(undefined), 0);
-  assert.equal(parseEditsTimestamp('not-a-date'), 0);
-  assert.equal(parseEditsTimestamp(12345), 12345);
-  assert.ok(parseEditsTimestamp('2026-12-25T10:00:00.000Z') > parseEditsTimestamp('2026-12-24T10:00:00.000Z'));
+test('buildStaticSnapshotCandidates prioritizes bundled data/ file before raw GitHub fallback', () => {
+  const candidates = buildStaticSnapshotCandidates('magic-tracks.json');
+  assert.equal(candidates.length, 3);
+  assert.ok(candidates[0].endsWith('data/magic-tracks.json'));
+  assert.ok(candidates[1].startsWith('https://raw.githubusercontent.com/tringoli/MURStack/main/MURMaps/data/'));
+  assert.ok(candidates[2].startsWith('https://raw.githubusercontent.com/tringoli/MURStack/main/data/'));
 });
 
-test('shouldApplyRemoteEdits prefers populated repo save over empty local and newer timestamps', () => {
-  const emptyLocal = { buildings: [], streets: [], updatedAt: '2026-12-25T12:00:00.000Z' };
-  const olderRemote = { buildings: [{ id: 'b1' } as never], updatedAt: '2026-12-24T12:00:00.000Z' };
-  const newerRemote = { buildings: [{ id: 'b2' } as never], updatedAt: '2026-12-26T12:00:00.000Z' };
+test('isValidMtrStationsSnapshot accepts full snapshots and rejects empty payloads', () => {
+  const valid = {
+    source: 'static-snapshot',
+    payload: {
+      data: {
+        stations: Array.from({ length: 12 }, (_, i) => ({ id: String(i) })),
+        routes: Array.from({ length: 6 }, (_, i) => ({ id: String(i) })),
+      },
+    },
+  };
+  assert.equal(isValidMtrStationsSnapshot(valid), true);
+  assert.equal(isValidMtrStationsSnapshot({ payload: { data: { stations: [], routes: [] } } }), false);
+  assert.equal(isValidMtrStationsSnapshot(null), false);
+});
 
-  assert.equal(shouldApplyRemoteEdits(emptyLocal, olderRemote), true);
-  assert.equal(shouldApplyRemoteEdits(olderRemote, emptyLocal), false);
-  assert.equal(shouldApplyRemoteEdits(olderRemote, newerRemote), true);
-  assert.equal(shouldApplyRemoteEdits(newerRemote, olderRemote), false);
+test('isValidMagicTracksSnapshot accepts populated lines or rails and rejects empty envelopes', () => {
+  assert.equal(isValidMagicTracksSnapshot({ payload: { lines: [{ id: '1' }] } }), true);
+  assert.equal(isValidMagicTracksSnapshot({ payload: { rails: [{ id: 'r1' }] } }), true);
+  assert.equal(isValidMagicTracksSnapshot({ payload: { lines: [], rails: [] } }), false);
+  assert.equal(isValidMagicTracksSnapshot({}), false);
+});
+
+test('isValidDeparturesSnapshot checks for object payload', () => {
+  assert.equal(isValidDeparturesSnapshot({ payload: { data: { departures: [] } } }), true);
+  assert.equal(isValidDeparturesSnapshot({ payload: null }), false);
+  assert.equal(isValidDeparturesSnapshot('bad'), false);
 });

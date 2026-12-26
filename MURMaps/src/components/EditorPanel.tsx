@@ -1143,7 +1143,7 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
               aria-hidden="true"
             >
               <img
-                src={resolvePublicAssetUrl('assets/aistudio/____________8ba2e7f1.png')}
+                src={resolvePublicAssetUrl('murmaps-logo.png')}
                 alt=""
                 className="w-full h-full object-contain select-none"
                 draggable={false}

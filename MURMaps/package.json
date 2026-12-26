@@ -10,6 +10,7 @@
     "start": "node server.ts",
     "build": "vite build && node scripts/build-server.mjs",
     "build:pages": "VITE_BASE_PATH=/MURStack/ VITE_STATIC_MODE=true vite build",
+    "snapshot:transit": "tsx scripts/snapshot-transit.ts",
     "preview": "vite preview",
     "clean": "node -e \"import('node:fs').then(fs => { fs.rmSync('dist', { recursive: true, force: true }); fs.rmSync('server.js', { force: true }); })\"",
     "lint": "tsc --noEmit"

@@ -124,7 +124,11 @@ import { resolveEditorToolHotkey } from './utils/editorHotkeys';
 import {
   fetchBackendJson,
   isStaticHostMode,
+  isValidDeparturesSnapshot,
+  isValidMagicTracksSnapshot,
+  isValidMtrStationsSnapshot,
   loadRepositoryEdits,
+  loadStaticTransitSnapshot,
   resolveBlueMapTileUrl,
   resolvePublicAssetUrl,
   shouldApplyRemoteEdits,
@@ -1126,56 +1130,75 @@ export default function App() {
       return false;
     };
 
-    Promise.all([
-      fetchBackendJson<any>('/api/mtr/stations-and-routes'),
-      fetchBackendJson<any>('/api/mtr/departures'),
-      fetchBackendJson<any>('/api/magic/tracks'),
-    ])
-      .then(([srRes, depRes, magicRes]) => {
-        if (cancelled) return;
-        const primaryPayload =
-          srRes?.payload ??
-          (magicRes?.payload?.data ? { data: magicRes.payload.data } : null);
-        let parsedRoutes: MtrRoute[] | undefined;
-        if (primaryPayload) {
-          const depPayload = depRes?.payload as RawDeparturesPayload | undefined;
-          const depMap = parseDeparturesPayload(depPayload);
-          if (depMap.size > 0) {
-            setDeparturesMap(depMap);
-            setServerClockOffsetMs(extractServerClockOffsetMs(depPayload, Date.now()));
-          }
-          const parsed = parseMtrStationsAndRoutes(primaryPayload as RawMtrPayload, depMap);
-          if (parsed.stations.length >= 10 && parsed.routes.length >= 5) {
-            setRawStations(parsed.stations);
-            setRawRoutes(parsed.routes);
-            setMtrSource('live');
-            parsedRoutes = parsed.routes;
-          }
+    const loadTransitSources = async () => {
+      let [srRes, depRes, magicRes] = await Promise.all([
+        fetchBackendJson<any>('/api/mtr/stations-and-routes'),
+        fetchBackendJson<any>('/api/mtr/departures'),
+        fetchBackendJson<any>('/api/magic/tracks'),
+      ]);
+
+      // In static host mode (GitHub Pages / Android APK) or when `/api/*` is unavailable,
+      // fall back to bundled static snapshots (`data/*.json`) so real MTR routes and
+      // reconciled MAGIC core-rails traces render cleanly without CORS / mixed-content errors.
+      if (!srRes?.payload || !magicRes?.payload) {
+        const [snapSr, snapDep, snapMagic] = await Promise.all([
+          srRes?.payload
+            ? Promise.resolve(null)
+            : loadStaticTransitSnapshot('mtr-stations-and-routes.json', isValidMtrStationsSnapshot),
+          depRes?.payload
+            ? Promise.resolve(null)
+            : loadStaticTransitSnapshot('mtr-departures.json', isValidDeparturesSnapshot),
+          magicRes?.payload
+            ? Promise.resolve(null)
+            : loadStaticTransitSnapshot('magic-tracks.json', isValidMagicTracksSnapshot),
+        ]);
+        if (!srRes?.payload && snapSr) srRes = snapSr;
+        if (!depRes?.payload && snapDep) depRes = snapDep;
+        if (!magicRes?.payload && snapMagic) magicRes = snapMagic;
+      }
+
+      if (cancelled) return;
+      const primaryPayload =
+        srRes?.payload ??
+        (magicRes?.payload?.data ? { data: magicRes.payload.data } : null);
+      let parsedRoutes: MtrRoute[] | undefined;
+      if (primaryPayload) {
+        const depPayload = depRes?.payload as RawDeparturesPayload | undefined;
+        const depMap = parseDeparturesPayload(depPayload);
+        if (depMap.size > 0) {
+          setDeparturesMap(depMap);
+          setServerClockOffsetMs(extractServerClockOffsetMs(depPayload, Date.now()));
         }
-        const loadedFromProxy = applyMagicResponse(magicRes);
-        if (!loadedFromProxy) {
-          tryDirectBrowserMagicFetch(parsedRoutes)
-            .then((direct) => {
-              if (cancelled || !direct) return;
-              if (direct.lines.length > 0) {
-                setMagicLines(direct.lines);
-                setMagicMode('magic-rails-live');
-                setMagicDiagnostic(undefined);
-              } else if (direct.rails.length > 0) {
-                setMagicRails(direct.rails);
-                setMagicMode('magic-rails-live');
-                setMagicDiagnostic(undefined);
-              }
-              if (direct.vehicles.length > 0) {
-                setMagicVehicles(direct.vehicles);
-                setMagicVehiclesCount(direct.vehicles.length);
-              }
-              if (direct.endpoint) setMagicEndpoint(direct.endpoint);
-            })
-            .catch(() => {});
+        const parsed = parseMtrStationsAndRoutes(primaryPayload as RawMtrPayload, depMap);
+        if (parsed.stations.length >= 10 && parsed.routes.length >= 5) {
+          setRawStations(parsed.stations);
+          setRawRoutes(parsed.routes);
+          setMtrSource('live');
+          parsedRoutes = parsed.routes;
         }
-      })
-      .catch(() => {});
+      }
+      const loadedFromProxyOrSnapshot = applyMagicResponse(magicRes);
+      if (!loadedFromProxyOrSnapshot) {
+        const direct = await tryDirectBrowserMagicFetch(parsedRoutes).catch(() => null);
+        if (cancelled || !direct) return;
+        if (direct.lines.length > 0) {
+          setMagicLines(direct.lines);
+          setMagicMode('magic-rails-live');
+          setMagicDiagnostic(undefined);
+        } else if (direct.rails.length > 0) {
+          setMagicRails(direct.rails);
+          setMagicMode('magic-rails-live');
+          setMagicDiagnostic(undefined);
+        }
+        if (direct.vehicles.length > 0) {
+          setMagicVehicles(direct.vehicles);
+          setMagicVehiclesCount(direct.vehicles.length);
+        }
+        if (direct.endpoint) setMagicEndpoint(direct.endpoint);
+      }
+    };
+
+    loadTransitSources().catch(() => {});
 
     // Periodically refresh real MTR departures so schedule-synchronized transit stays accurate
     const depRefreshId = window.setInterval(() => {
@@ -1213,6 +1236,11 @@ export default function App() {
             return;
           }
         }
+        const canUseHttp =
+          typeof window === 'undefined' ||
+          window.location.protocol === 'http:' ||
+          /^capacitor:/i.test(window.location.protocol);
+        if (isStaticHostMode() && !canUseHttp) return;
         const direct = await tryDirectBrowserMagicVehicles();
         if (cancelled) return;
         if (direct.length > 0) {
@@ -1306,6 +1334,23 @@ export default function App() {
             }
           } catch {
             // ignore
+          }
+        } else {
+          const snapMagic = await loadStaticTransitSnapshot(
+            'magic-tracks.json',
+            isValidMagicTracksSnapshot
+          );
+          if (snapMagic?.payload) {
+            const parsedMagic = parseMagicRailsPayload(snapMagic.payload);
+            if (parsedMagic.lines.length > 0) {
+              setMagicLines(parsedMagic.lines);
+              setMagicMode('magic-rails-live');
+              setMagicDiagnostic(undefined);
+            } else if (parsedMagic.rails.length > 0) {
+              setMagicRails(parsedMagic.rails);
+              setMagicMode('magic-rails-live');
+              setMagicDiagnostic(undefined);
+            }
           }
         }
       }
@@ -4638,7 +4683,7 @@ export default function App() {
                             aria-hidden="true"
                           >
                             <img
-                              src={resolvePublicAssetUrl('assets/aistudio/____________8ba2e7f1.png')}
+                              src={resolvePublicAssetUrl('murmaps-logo.png')}
                               alt=""
                               className="w-full h-full object-contain select-none"
                               draggable={false}
@@ -5242,7 +5287,7 @@ export default function App() {
             aria-hidden="true"
           >
             <img
-              src={resolvePublicAssetUrl('assets/aistudio/____________8ba2e7f1.png')}
+              src={resolvePublicAssetUrl('murmaps-logo.png')}
               alt=""
               className="w-full h-full object-contain select-none"
               draggable={false}

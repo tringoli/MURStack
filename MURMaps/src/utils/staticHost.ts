@@ -136,15 +136,22 @@ export async function loadRepositoryEdits(): Promise<MapEditsPayload | null> {
     }
   }
 
-  const staticCandidates = [
+  const primaryCandidates = [
     resolvePublicAssetUrl('data/murs-edits.json'),
-    ...(isStaticHostMode() ? [GITHUB_RAW_EDITS_URL, GITHUB_RAW_EDITS_LEGACY_URL] : []),
+    ...(isStaticHostMode() ? [GITHUB_RAW_EDITS_URL] : []),
   ];
 
-  const results = await Promise.all(staticCandidates.map((url) => fetchJsonCandidate(url)));
+  const results = await Promise.all(primaryCandidates.map((url) => fetchJsonCandidate(url)));
   for (const candidate of results) {
     if (candidate && shouldApplyRemoteEdits(best, candidate)) {
       best = candidate;
+    }
+  }
+
+  if (!best && isStaticHostMode()) {
+    const legacy = await fetchJsonCandidate(GITHUB_RAW_EDITS_LEGACY_URL);
+    if (legacy && shouldApplyRemoteEdits(best, legacy)) {
+      best = legacy;
     }
   }
 
@@ -177,3 +184,82 @@ export async function fetchDirectMtrJson(url: string, timeoutMs = 4500): Promise
     return null;
   }
 }
+
+export type StaticTransitFileName =
+  | 'mtr-stations-and-routes.json'
+  | 'mtr-departures.json'
+  | 'magic-tracks.json';
+
+export interface StaticTransitEnvelope<T = unknown> {
+  source?: string;
+  updatedAt?: string;
+  payload: T;
+}
+
+export function buildStaticSnapshotCandidates(fileName: StaticTransitFileName): string[] {
+  return [
+    resolvePublicAssetUrl(`data/${fileName}`),
+    `https://raw.githubusercontent.com/tringoli/MURStack/main/MURMaps/data/${fileName}`,
+    `https://raw.githubusercontent.com/tringoli/MURStack/main/data/${fileName}`,
+  ];
+}
+
+export function isValidMtrStationsSnapshot(
+  value: unknown
+): value is StaticTransitEnvelope<{ data: { stations: unknown[]; routes: unknown[] } }> {
+  if (!value || typeof value !== 'object') return false;
+  const env = value as { payload?: { data?: { stations?: unknown; routes?: unknown } } };
+  const stations = env.payload?.data?.stations;
+  const routes = env.payload?.data?.routes;
+  return Array.isArray(stations) && stations.length >= 10 && Array.isArray(routes) && routes.length >= 5;
+}
+
+export function isValidDeparturesSnapshot(
+  value: unknown
+): value is StaticTransitEnvelope<Record<string, unknown>> {
+  if (!value || typeof value !== 'object') return false;
+  const env = value as { payload?: unknown };
+  return Boolean(env.payload && typeof env.payload === 'object');
+}
+
+export function isValidMagicTracksSnapshot(
+  value: unknown
+): value is StaticTransitEnvelope<{ lines?: unknown[]; rails?: unknown[]; mode?: string }> {
+  if (!value || typeof value !== 'object') return false;
+  const env = value as { payload?: { lines?: unknown; rails?: unknown } };
+  const lines = env.payload?.lines;
+  const rails = env.payload?.rails;
+  return (Array.isArray(lines) && lines.length > 0) || (Array.isArray(rails) && rails.length > 0);
+}
+
+/**
+ * Loads a static transit JSON snapshot sequentially from bundled `./data/<fileName>` first,
+ * falling back to GitHub raw URLs only if the bundled copy is missing or invalid.
+ */
+export async function loadStaticTransitSnapshot<T>(
+  fileName: StaticTransitFileName,
+  validator: (value: unknown) => value is StaticTransitEnvelope<T>,
+  timeoutMs = 8000
+): Promise<StaticTransitEnvelope<T> | null> {
+  const candidates = buildStaticSnapshotCandidates(fileName);
+  for (const url of candidates) {
+    try {
+      const ctrl = new AbortController();
+      const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
+      const resp = await fetch(url, { signal: ctrl.signal, cache: 'no-store' });
+      window.clearTimeout(timer);
+      if (!resp.ok) continue;
+      const text = await resp.text();
+      const trimmed = text.trim();
+      if (!trimmed.startsWith('{')) continue;
+      const parsed: unknown = JSON.parse(trimmed);
+      if (validator(parsed)) {
+        return parsed;
+      }
+    } catch {
+      // try next candidate
+    }
+  }
+  return null;
+}
+
